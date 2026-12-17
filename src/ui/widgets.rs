@@ -136,9 +136,72 @@ pub fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, lines: &[Str
     frame.render_widget(paragraph, area);
 }
 
+/// Текстовая шкала заполнения (0..=100%) шириной `width` символов.
+pub fn usage_bar(percent: u16, width: usize) -> String {
+    let percent = percent.min(100);
+    let filled = (percent as usize * width) / 100;
+    let empty = width.saturating_sub(filled);
+    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
+/// Отформатировать необязательный процент; `None` → `н/д`.
+pub fn format_percent(value: Option<u32>) -> String {
+    value
+        .map(|v| format!("{}%", v.min(100)))
+        .unwrap_or_else(|| "н/д".to_string())
+}
+
+/// Отформатировать необязательную температуру; `None` → `н/д`.
+pub fn format_temperature(value: Option<u32>) -> String {
+    value
+        .map(|v| format!("{v}°C"))
+        .unwrap_or_else(|| "н/д".to_string())
+}
+
+/// Отформатировать объём в МиБ: до 1 ГиБ — в МиБ, иначе в ГиБ.
+pub fn format_mib(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{:.1} ГиБ", mb as f64 / 1024.0)
+    } else {
+        format!("{mb} МиБ")
+    }
+}
+
+/// Отформатировать объём в байтах, используя МиБ/ГиБ.
+pub fn format_bytes(bytes: u64) -> String {
+    format_mib(bytes / (1024 * 1024))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_bar_handles_bounds_and_midpoint() {
+        assert_eq!(usage_bar(0, 10), "░".repeat(10));
+        assert_eq!(usage_bar(100, 10), "█".repeat(10));
+        assert_eq!(
+            usage_bar(50, 10),
+            format!("{}{}", "█".repeat(5), "░".repeat(5))
+        );
+        assert_eq!(usage_bar(150, 10), "█".repeat(10));
+    }
+
+    #[test]
+    fn optional_metric_formatting_handles_missing_values() {
+        assert_eq!(format_percent(None), "н/д");
+        assert_eq!(format_percent(Some(42)), "42%");
+        assert_eq!(format_percent(Some(120)), "100%");
+        assert_eq!(format_temperature(None), "н/д");
+        assert_eq!(format_temperature(Some(61)), "61°C");
+    }
+
+    #[test]
+    fn byte_formatting_switches_between_mib_and_gib() {
+        assert_eq!(format_mib(512), "512 МиБ");
+        assert_eq!(format_mib(2048), "2.0 ГиБ");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 ГиБ");
+    }
 
     #[test]
     fn layout_hit_finds_tab_quit_and_empty_area() {

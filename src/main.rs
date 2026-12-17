@@ -90,7 +90,7 @@ fn install_panic_hook() {
 async fn run(terminal: &mut TuiTerminal, config: AppConfig) -> AppResult<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let interval = Duration::from_millis(config.refresh_interval_ms);
-    let monitor_handle = monitor::spawn(tx.clone(), interval);
+    let monitor_handle = monitor::spawn(tx.clone(), config.clone(), interval);
     let mut app = app::App::new(config, tx);
 
     let result = app::run(terminal, &mut app, &mut rx).await;

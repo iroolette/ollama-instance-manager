@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::gpu::GpuInfo;
+use crate::monitor::SystemInfo;
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::supervisor::InstanceSnapshot;
 use crate::ui::setup::TuiTerminal;
@@ -68,6 +69,8 @@ pub enum AppMessage {
     GpuUpdated(Vec<GpuInfo>),
     /// GPU/NVML недоступны; строка — причина для отображения в UI.
     GpuError(String),
+    /// Обновлены системные метрики (RAM, Ollama, порты, диск).
+    SystemUpdated(SystemInfo),
     /// Обновлены статусы/модели инстансов.
     InstancesUpdated(Vec<InstanceSnapshot>),
     /// Обновлён список установленных моделей.
@@ -92,6 +95,8 @@ pub struct App {
     pub gpus: Vec<GpuInfo>,
     /// Причина недоступности GPU/NVML, если опрос не удался.
     pub gpu_error: Option<String>,
+    /// Последние системные метрики (RAM, Ollama, порты, диск).
+    pub system: SystemInfo,
     /// Последние снимки инстансов.
     pub instances: Vec<InstanceSnapshot>,
     /// Установленные модели.
@@ -117,6 +122,7 @@ impl App {
             should_quit: false,
             gpus: Vec::new(),
             gpu_error: None,
+            system: SystemInfo::default(),
             instances: Vec::new(),
             models: Vec::new(),
             pull_progress: None,
@@ -182,6 +188,7 @@ impl App {
                 self.gpus.clear();
                 self.gpu_error = Some(err);
             }
+            AppMessage::SystemUpdated(system) => self.system = system,
             AppMessage::InstancesUpdated(instances) => self.instances = instances,
             AppMessage::ModelsUpdated(models) => self.models = models,
             AppMessage::PullProgress(progress) => self.pull_progress = Some(progress),
