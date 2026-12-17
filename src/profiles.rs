@@ -269,34 +269,62 @@ fn default_host() -> String {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::Instant;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_store_path() -> PathBuf {
-        let now = Instant::now();
-        let nanos = now.elapsed().as_nanos();
-        let path = PathBuf::from("/tmp")
-            .join(format!("ollama_profiles_{}.toml", nanos));
-        path
+    /// Уникальный временный TOML-файл, удаляемый при выходе из теста.
+    struct TempPath(PathBuf);
+
+    impl TempPath {
+        fn new() -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("ollama_profiles_{nanos}_{id}.toml"));
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 
     #[test]
     fn load_missing_file_returns_empty() {
-        let path = temp_store_path();
-        let store = ProfileStore::load(&path).unwrap();
+        let temp = TempPath::new();
+        let store = ProfileStore::load(temp.path()).unwrap();
         assert!(store.profiles.is_empty());
     }
 
     #[test]
     fn load_empty_file_returns_empty() {
-        let path = temp_store_path();
-        fs::write(&path, "").unwrap();
-        let store = ProfileStore::load(&path).unwrap();
+        let temp = TempPath::new();
+        fs::write(temp.path(), "").unwrap();
+        let store = ProfileStore::load(temp.path()).unwrap();
         assert!(store.profiles.is_empty());
     }
 
     #[test]
+    fn load_broken_toml_returns_error() {
+        let temp = TempPath::new();
+        fs::write(temp.path(), "[profiles.primary\nname = \"primary\"\n").unwrap();
+        let result = ProfileStore::load(temp.path());
+        assert!(matches!(result, Err(AppError::TomlDeserialize(_))));
+    }
+
+    #[test]
     fn load_valid_toml() {
-        let path = temp_store_path();
+        let temp = TempPath::new();
         let content = r#"
 [profiles.primary]
 name = "primary"
@@ -305,8 +333,8 @@ host = "127.0.0.1"
 models_dir = "/models"
 gpu_index = 0
 "#;
-        fs::write(&path, content).unwrap();
-        let store = ProfileStore::load(&path).unwrap();
+        fs::write(temp.path(), content).unwrap();
+        let store = ProfileStore::load(temp.path()).unwrap();
         assert_eq!(store.profiles.len(), 1);
         let profile = store.profiles.get("primary").unwrap();
         assert_eq!(profile.name, "primary");
@@ -316,7 +344,7 @@ gpu_index = 0
 
     #[test]
     fn save_load_roundtrip() {
-        let path = temp_store_path();
+        let temp = TempPath::new();
         let mut store = ProfileStore::default();
         let profile = InstanceProfile {
             name: "test".to_string(),
@@ -327,8 +355,8 @@ gpu_index = 0
         };
         store.upsert(profile).unwrap();
 
-        store.save(&path).unwrap();
-        let loaded = ProfileStore::load(&path).unwrap();
+        store.save(temp.path()).unwrap();
+        let loaded = ProfileStore::load(temp.path()).unwrap();
         assert_eq!(loaded.profiles.len(), 1);
         let loaded_profile = loaded.profiles.get("test").unwrap();
         assert_eq!(loaded_profile.name, "test");

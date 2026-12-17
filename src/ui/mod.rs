@@ -34,7 +34,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
 
     match app.active_tab {
         Tab::System => draw_system(frame, body, app),
-        Tab::Profiles => profiles::draw(frame, body, &app.instances),
+        Tab::Profiles => profiles::draw(frame, body, app),
         Tab::Models => models::draw(frame, body, &app.models, app.pull_progress.as_ref()),
         Tab::Monitor => monitor::draw(
             frame,
@@ -48,6 +48,9 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
     }
 
     let command_buttons = widgets::draw_command_bar(frame, chunks[2], app.active_tab);
+
+    // Модальные окна рисуются последними, поверх вкладок и панели команд.
+    profiles::draw_modal(frame, area, app);
 
     UiLayout {
         tab_buttons,
