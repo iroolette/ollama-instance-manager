@@ -97,7 +97,7 @@ impl InstanceProfile {
     /// Собрать переменные окружения для дочернего процесса `ollama serve`.
     ///
     /// Возвращает вектор пар `(имя, значение)`; пустые/неустановленные
-    /// опции не включаются. Реализация — на этапе `profiles`.
+    /// опции не включаются.
     pub fn env_vars(&self) -> Vec<(String, String)> {
         let mut vars = Vec::new();
         if let Some(gpu) = self.gpu_index {
@@ -163,26 +163,268 @@ pub struct ProfileStore {
 
 impl ProfileStore {
     /// Загрузить профили из TOML-файла; отсутствующий файл — пустой набор.
-    ///
-    /// Заглушка каркаса: файл не читается, возвращается пустой набор.
-    pub fn load(_path: &Path) -> AppResult<Self> {
-        tracing::debug!("profiles::ProfileStore::load: заглушка каркаса");
-        Ok(Self::default())
+    pub fn load(path: &Path) -> AppResult<Self> {
+        if !path.exists() {
+            tracing::debug!(path = ?path, "profiles: файл не найден, создаётся пустой набор");
+            return Ok(Self::default());
+        }
+        let content = std::fs::read_to_string(path)?;
+        tracing::debug!(path = ?path, "profiles: загружено из файла");
+        let store: Self = toml::from_str(&content)?;
+        Ok(store)
     }
 
     /// Сохранить профили в TOML-файл.
-    ///
-    /// Заглушка каркаса: запись появится вместе с редактором профилей.
-    pub fn save(&self, _path: &Path) -> AppResult<()> {
-        Err(AppError::NotImplemented("сохранение профилей"))
+    pub fn save(&self, path: &Path) -> AppResult<()> {
+        let content = toml::to_string(&self)?;
+        std::fs::write(path, content)?;
+        tracing::debug!(path = ?path, "profiles: сохранено в файл");
+        Ok(())
     }
 
     /// Получить профиль по имени.
     pub fn get(&self, name: &str) -> Option<&InstanceProfile> {
         self.profiles.get(name)
     }
+
+    /// Добавить или обновить профиль, проверив уникальность имени и порта.
+    pub fn upsert(&mut self, profile: InstanceProfile) -> AppResult<()> {
+        let name = profile.name.clone();
+
+        // Уникальность имени: проверяем, нет ли уже другого профиля с тем же именем,
+        // который отличается от обновляемого.
+        if let Some(existing) = self.profiles.get(&name) {
+            if existing.gpu_index != profile.gpu_index
+                || existing.port != profile.port
+                || existing.models_dir != profile.models_dir
+            {
+                return Err(AppError::InvalidProfile(format!(
+                    "профиль с именем \"{}\" уже существует и отличается",
+                    name
+                )));
+            }
+        }
+
+        // Уникальность порта: ни один другой профиль не должен использовать этот порт.
+        let port = profile.port;
+        for (other_name, other) in self.profiles.iter() {
+            if other_name != &name && other.port == port {
+                return Err(AppError::InvalidProfile(format!(
+                    "порт {} уже занят профилем \"{}\"",
+                    port, other_name
+                )));
+            }
+        }
+
+        self.profiles.insert(name, profile);
+        Ok(())
+    }
+
+    /// Удалить профиль по имени.
+    pub fn remove(&mut self, name: &str) {
+        self.profiles.remove(name);
+    }
+
+    /// Создать дефолтный профиль "primary", если файл пуст.
+    pub fn ensure_default(&mut self, models_dir: PathBuf) -> AppResult<()> {
+        if self.profiles.is_empty() {
+            let default_profile = InstanceProfile {
+                name: "primary".to_string(),
+                gpu_index: Some(0),
+                port: 11434,
+                host: default_host(),
+                models_dir,
+                ..Default::default()
+            };
+            self.upsert(default_profile)?;
+        }
+        Ok(())
+    }
+}
+
+impl Default for InstanceProfile {
+    fn default() -> Self {
+        Self {
+            name: String::default(),
+            gpu_index: None,
+            port: 11434,
+            host: default_host(),
+            models_dir: PathBuf::from("/models"),
+            keep_alive: None,
+            num_parallel: None,
+            max_loaded_models: None,
+            context_length: None,
+            flash_attention: None,
+            kv_cache_type: None,
+            extra_args: Vec::new(),
+        }
+    }
 }
 
 fn default_host() -> String {
     "127.0.0.1".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Instant;
+
+    fn temp_store_path() -> PathBuf {
+        let now = Instant::now();
+        let nanos = now.elapsed().as_nanos();
+        let path = PathBuf::from("/tmp")
+            .join(format!("ollama_profiles_{}.toml", nanos));
+        path
+    }
+
+    #[test]
+    fn load_missing_file_returns_empty() {
+        let path = temp_store_path();
+        let store = ProfileStore::load(&path).unwrap();
+        assert!(store.profiles.is_empty());
+    }
+
+    #[test]
+    fn load_empty_file_returns_empty() {
+        let path = temp_store_path();
+        fs::write(&path, "").unwrap();
+        let store = ProfileStore::load(&path).unwrap();
+        assert!(store.profiles.is_empty());
+    }
+
+    #[test]
+    fn load_valid_toml() {
+        let path = temp_store_path();
+        let content = r#"
+[profiles.primary]
+name = "primary"
+port = 11434
+host = "127.0.0.1"
+models_dir = "/models"
+gpu_index = 0
+"#;
+        fs::write(&path, content).unwrap();
+        let store = ProfileStore::load(&path).unwrap();
+        assert_eq!(store.profiles.len(), 1);
+        let profile = store.profiles.get("primary").unwrap();
+        assert_eq!(profile.name, "primary");
+        assert_eq!(profile.port, 11434);
+        assert_eq!(profile.gpu_index, Some(0));
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        let path = temp_store_path();
+        let mut store = ProfileStore::default();
+        let profile = InstanceProfile {
+            name: "test".to_string(),
+            port: 11435,
+            gpu_index: Some(1),
+            models_dir: PathBuf::from("/test-models"),
+            ..Default::default()
+        };
+        store.upsert(profile).unwrap();
+
+        store.save(&path).unwrap();
+        let loaded = ProfileStore::load(&path).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        let loaded_profile = loaded.profiles.get("test").unwrap();
+        assert_eq!(loaded_profile.name, "test");
+        assert_eq!(loaded_profile.port, 11435);
+        assert_eq!(loaded_profile.gpu_index, Some(1));
+    }
+
+    #[test]
+    fn validate_empty_name() {
+        let mut profile = InstanceProfile::default();
+        profile.name = "".to_string();
+        let result = profile.validate();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn validate_port_zero() {
+        let mut profile = InstanceProfile::default();
+        profile.name = "test".to_string();
+        profile.port = 0;
+        let result = profile.validate();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn validate_empty_host() {
+        let mut profile = InstanceProfile::default();
+        profile.name = "test".to_string();
+        profile.host = "".to_string();
+        let result = profile.validate();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn validate_valid_profile() {
+        let profile = InstanceProfile::new("valid", 11434, PathBuf::from("/models"));
+        let result = profile.validate();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn upsert_duplicate_name() {
+        let mut store = ProfileStore::default();
+        let p1 = InstanceProfile::new("dup", 11434, PathBuf::from("/models"));
+        store.upsert(p1).unwrap();
+
+        let p2 = InstanceProfile::new("dup", 11435, PathBuf::from("/models2"));
+        let result = store.upsert(p2);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn upsert_duplicate_port() {
+        let mut store = ProfileStore::default();
+        let p1 = InstanceProfile::new("p1", 11434, PathBuf::from("/models"));
+        store.upsert(p1).unwrap();
+
+        let p2 = InstanceProfile::new("p2", 11434, PathBuf::from("/models"));
+        let result = store.upsert(p2);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn upsert_same_profile_allowed() {
+        let mut store = ProfileStore::default();
+        let p1 = InstanceProfile::new("same", 11434, PathBuf::from("/models"));
+        store.upsert(p1).unwrap();
+
+        let p2 = InstanceProfile::new("same", 11434, PathBuf::from("/models"));
+        let result = store.upsert(p2);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn ensure_default_creates_profile() {
+        let mut store = ProfileStore::default();
+        store
+            .ensure_default(PathBuf::from("/default-models"))
+            .unwrap();
+        assert_eq!(store.profiles.len(), 1);
+        let profile = store.profiles.get("primary").unwrap();
+        assert_eq!(profile.name, "primary");
+        assert_eq!(profile.port, 11434);
+        assert_eq!(profile.gpu_index, Some(0));
+    }
+
+    #[test]
+    fn ensure_default_noop_if_profiles_exist() {
+        let mut store = ProfileStore::default();
+        let p = InstanceProfile::new("existing", 11434, PathBuf::from("/models"));
+        store.upsert(p).unwrap();
+
+        store
+            .ensure_default(PathBuf::from("/default-models"))
+            .unwrap();
+        assert_eq!(store.profiles.len(), 1);
+        assert!(store.profiles.get("existing").is_some());
+    }
 }
