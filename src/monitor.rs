@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::app::AppMessage;
+use crate::error::AppError;
 use crate::gpu;
 
 /// Запустить фоновую задачу мониторинга.
@@ -25,7 +26,8 @@ pub fn spawn(tx: mpsc::UnboundedSender<AppMessage>, interval: Duration) -> JoinH
             let result = tokio::task::spawn_blocking(gpu::detect_gpus).await;
             let msg = match result {
                 Ok(Ok(gpus)) => AppMessage::GpuUpdated(gpus),
-                Ok(Err(err)) => AppMessage::Error(format!("GPU: {err}")),
+                Ok(Err(AppError::Gpu(message))) => AppMessage::GpuError(message),
+                Ok(Err(err)) => AppMessage::Error(err.to_string()),
                 Err(err) => AppMessage::Error(format!("задача мониторинга: {err}")),
             };
 

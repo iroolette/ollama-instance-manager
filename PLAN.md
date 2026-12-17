@@ -69,12 +69,13 @@
 
 ### Этап 2. GPU (NVML)
 
-- Назначение: список GPU, VRAM total/used/free, температура, загрузка ядра.
-- Входы: NVML; выходы: `Vec<GpuInfo>`; ошибки: `AppError::Gpu`.
+- Назначение: список GPU, VRAM total/used/free, температура, загрузка ядра; вывод метрик,
+  шкалы VRAM и причины недоступности NVML на вкладке «Система».
+- Входы: NVML; выходы: `Vec<GpuInfo>`, `AppMessage::GpuUpdated/GpuError`.
 - Зависимости: `nvml-wrapper`.
-- Файлы (только): `src/gpu.rs`.
-- Готовность: при отсутствии NVML — `Ok`/понятная ошибка без паники; unit-тесты расчёта
-  `vram_usage_percent`; `cargo check`.
+- Файлы (только): `src/gpu.rs`, `src/app.rs`, `src/monitor.rs`, `src/ui/mod.rs`.
+- Готовность: при отсутствии NVML — понятная ошибка без паники; unit-тесты парсинга,
+  ошибок и шкалы VRAM; `cargo check`.
 
 ### Этап 3. Профили
 

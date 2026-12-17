@@ -66,6 +66,8 @@ impl Tab {
 pub enum AppMessage {
     /// Обновлены метрики GPU.
     GpuUpdated(Vec<GpuInfo>),
+    /// GPU/NVML недоступны; строка — причина для отображения в UI.
+    GpuError(String),
     /// Обновлены статусы/модели инстансов.
     InstancesUpdated(Vec<InstanceSnapshot>),
     /// Обновлён список установленных моделей.
@@ -88,6 +90,8 @@ pub struct App {
     pub should_quit: bool,
     /// Последние данные GPU.
     pub gpus: Vec<GpuInfo>,
+    /// Причина недоступности GPU/NVML, если опрос не удался.
+    pub gpu_error: Option<String>,
     /// Последние снимки инстансов.
     pub instances: Vec<InstanceSnapshot>,
     /// Установленные модели.
@@ -112,6 +116,7 @@ impl App {
             active_tab: Tab::System,
             should_quit: false,
             gpus: Vec::new(),
+            gpu_error: None,
             instances: Vec::new(),
             models: Vec::new(),
             pull_progress: None,
@@ -169,7 +174,14 @@ impl App {
     /// Обработать сообщение фоновой задачи.
     pub fn handle_message(&mut self, message: AppMessage) {
         match message {
-            AppMessage::GpuUpdated(gpus) => self.gpus = gpus,
+            AppMessage::GpuUpdated(gpus) => {
+                self.gpus = gpus;
+                self.gpu_error = None;
+            }
+            AppMessage::GpuError(err) => {
+                self.gpus.clear();
+                self.gpu_error = Some(err);
+            }
             AppMessage::InstancesUpdated(instances) => self.instances = instances,
             AppMessage::ModelsUpdated(models) => self.models = models,
             AppMessage::PullProgress(progress) => self.pull_progress = Some(progress),
@@ -283,5 +295,28 @@ mod tests {
 
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.should_quit);
+    }
+
+    #[test]
+    fn gpu_error_is_shown_and_cleared_by_next_update() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(AppConfig::default(), tx);
+
+        app.handle_message(AppMessage::GpuError("нет NVML".to_string()));
+        assert_eq!(app.gpu_error.as_deref(), Some("нет NVML"));
+        assert!(app.gpus.is_empty());
+
+        let gpu = GpuInfo {
+            index: 0,
+            name: "GPU".to_string(),
+            total_vram_mb: 1024,
+            used_vram_mb: 512,
+            free_vram_mb: 512,
+            temperature_c: Some(40),
+            utilization_percent: Some(10),
+        };
+        app.handle_message(AppMessage::GpuUpdated(vec![gpu]));
+        assert!(app.gpu_error.is_none());
+        assert_eq!(app.gpus.len(), 1);
     }
 }
