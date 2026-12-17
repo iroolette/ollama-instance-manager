@@ -1,0 +1,157 @@
+//! Общие виджеты TUI: верхняя панель вкладок, нижняя панель команд, заглушки.
+//!
+//! Модуль не содержит бизнес-логики: только отрисовка и возврат `Rect`
+//! кликабельных областей для обработки мышью в `app.rs`.
+
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::Frame;
+
+use crate::app::Tab;
+
+/// Действие, привязанное к кликабельной области интерфейса.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandButton {
+    /// Переключить вкладку.
+    Tab(Tab),
+    /// Завершить работу приложения.
+    Quit,
+}
+
+/// Координаты кликабельных областей, собранные при последней отрисовке.
+#[derive(Debug, Clone, Default)]
+pub struct UiLayout {
+    /// Области вкладок верхней панели.
+    pub tab_buttons: Vec<(Tab, Rect)>,
+    /// Области кнопок нижней панели команд.
+    pub command_buttons: Vec<(CommandButton, Rect)>,
+}
+
+impl UiLayout {
+    /// Найти действие по координатам терминала (column, row).
+    pub fn hit(&self, column: u16, row: u16) -> Option<CommandButton> {
+        for (button, rect) in &self.command_buttons {
+            if rect_contains(*rect, column, row) {
+                return Some(*button);
+            }
+        }
+        for (tab, rect) in &self.tab_buttons {
+            if rect_contains(*rect, column, row) {
+                return Some(CommandButton::Tab(*tab));
+            }
+        }
+        None
+    }
+}
+
+fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
+    column >= rect.x
+        && column < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
+/// Отрисовать верхнюю панель вкладок и вернуть их кликабельные области.
+pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Tab, Rect)> {
+    let constraints = [Constraint::Ratio(1, 4); 4];
+    let chunks = Layout::horizontal(constraints).spacing(1).split(area);
+
+    Tab::ALL
+        .iter()
+        .enumerate()
+        .map(|(idx, tab)| {
+            let rect = chunks[idx];
+            let label = format!(" {}:{} ", tab.number(), tab.title());
+            let style = if *tab == active {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray).bg(Color::DarkGray)
+            };
+            let block = Block::default().borders(Borders::ALL).border_style(style);
+            let paragraph = Paragraph::new(Line::from(label))
+                .style(style)
+                .alignment(ratatui::layout::Alignment::Center)
+                .block(block);
+            frame.render_widget(paragraph, rect);
+            (*tab, rect)
+        })
+        .collect()
+}
+
+/// Отрисовать нижнюю панель кликабельных команд в стиле htop.
+pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(CommandButton, Rect)> {
+    let constraints = [Constraint::Ratio(1, 5); 5];
+    let chunks = Layout::horizontal(constraints).split(area);
+
+    let mut buttons = Vec::with_capacity(5);
+
+    for (idx, tab) in Tab::ALL.iter().enumerate() {
+        let rect = chunks[idx];
+        let label = format!("F{}/{} {}", tab.number(), tab.number(), tab.title());
+        let style = if *tab == active {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Gray)
+                .add_modifier(Modifier::BOLD)
+        };
+        let paragraph = Paragraph::new(Line::from(format!(" {label} ")))
+            .style(style)
+            .alignment(ratatui::layout::Alignment::Center);
+        frame.render_widget(paragraph, rect);
+        buttons.push((CommandButton::Tab(*tab), rect));
+    }
+
+    let quit_rect = chunks[4];
+    let quit_style = Style::default()
+        .fg(Color::White)
+        .bg(Color::Red)
+        .add_modifier(Modifier::BOLD);
+    let quit = Paragraph::new(Line::from(" q Выход "))
+        .style(quit_style)
+        .alignment(ratatui::layout::Alignment::Center);
+    frame.render_widget(quit, quit_rect);
+    buttons.push((CommandButton::Quit, quit_rect));
+
+    buttons
+}
+
+/// Отрисовать экран-заглушку с рамкой и текстом.
+pub fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, lines: &[String]) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {title} "))
+        .border_style(Style::default().fg(Color::DarkGray));
+    let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
+    let paragraph = Paragraph::new(text).block(block);
+    frame.render_widget(paragraph, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_hit_finds_tab_quit_and_empty_area() {
+        let layout = UiLayout {
+            tab_buttons: vec![(Tab::Profiles, Rect::new(10, 0, 20, 3))],
+            command_buttons: vec![(CommandButton::Quit, Rect::new(80, 23, 10, 1))],
+        };
+
+        assert_eq!(layout.hit(15, 1), Some(CommandButton::Tab(Tab::Profiles)));
+        assert_eq!(layout.hit(85, 23), Some(CommandButton::Quit));
+        assert_eq!(layout.hit(5, 5), None);
+        // Правая/нижняя границы не включены в область.
+        assert_eq!(layout.hit(30, 0), None);
+        assert_eq!(layout.hit(80, 24), None);
+    }
+}
