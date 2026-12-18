@@ -456,7 +456,7 @@ fn format_modified(value: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AppConfig;
+    use crate::config::test_support::TempDir;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use tokio::sync::mpsc;
@@ -464,8 +464,9 @@ mod tests {
     #[test]
     fn model_table_headers_fit_both_languages() {
         for lang in [Language::En, Language::Ru] {
+            let temp = TempDir::new();
             let (tx, _rx) = mpsc::unbounded_channel();
-            let mut config = AppConfig::default();
+            let mut config = temp.config();
             config.language = lang;
             let mut app = App::new(config, tx);
             app.models.push(ModelInfo {

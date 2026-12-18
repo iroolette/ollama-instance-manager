@@ -1849,42 +1849,24 @@ fn spawn_supervisor_watcher(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_support::TempDir;
     use crossterm::event::{KeyCode, KeyModifiers};
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// Временный каталог для файла профилей, удаляемый при выходе из теста.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
-            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("ollama_manager_app_{nanos}_{id}"));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn config(&self) -> AppConfig {
-            AppConfig {
-                models_dir: self.0.join("models"),
-                state_dir: self.0.join("run"),
-                profiles_file: self.0.join("profiles.toml"),
-                log_file: self.0.join("app.log"),
-                ..AppConfig::default()
-            }
-        }
+    /// Создать `App` с изолированными во временном каталоге конфигом и профилями.
+    fn temp_app(temp: &TempDir, tx: mpsc::UnboundedSender<AppMessage>) -> App {
+        temp_app_with_config(temp, temp.config(), tx)
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// Создать `App` с заданным конфигом, но сохранением строго во временный каталог.
+    fn temp_app_with_config(
+        temp: &TempDir,
+        config: AppConfig,
+        tx: mpsc::UnboundedSender<AppMessage>,
+    ) -> App {
+        let mut app = App::new(config, tx);
+        app.config_path_override = Some(temp.config_file_path());
+        app
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -1900,8 +1882,9 @@ mod tests {
 
     #[test]
     fn number_and_function_keys_switch_tabs() {
+        let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(AppConfig::default(), tx);
+        let mut app = temp_app(&temp, tx);
 
         app.on_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
         assert_eq!(app.active_tab, Tab::Models);
@@ -1918,8 +1901,9 @@ mod tests {
 
     #[test]
     fn gpu_error_is_shown_and_cleared_by_next_update() {
+        let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(AppConfig::default(), tx);
+        let mut app = temp_app(&temp, tx);
 
         app.handle_message(AppMessage::GpuError("нет NVML".to_string()));
         assert_eq!(app.gpu_error.as_deref(), Some("нет NVML"));
@@ -1943,7 +1927,7 @@ mod tests {
     fn modal_editor_captures_letters_and_global_hotkeys() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
@@ -1970,7 +1954,7 @@ mod tests {
     fn models_modal_captures_text_input_and_hotkeys() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Models;
 
         app.on_key(key(KeyCode::Char('p')));
@@ -1998,11 +1982,10 @@ mod tests {
     fn models_dir_hotkey_opens_modal_and_apply_updates_config() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
-        app.config_path_override = Some(temp.0.join("config.toml"));
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Models;
         let original_dir = app.config.models_dir.clone();
-        let custom_dir = temp.0.join("custom-models");
+        let custom_dir = temp.path().join("custom-models");
         let mut custom_profile =
             InstanceProfile::new("custom", 11435, custom_dir.clone());
         custom_profile.host = "127.0.0.1".to_string();
@@ -2030,7 +2013,7 @@ mod tests {
         // Смена пути: открываем, вводим новый (добавляя к предзаполненному),
         // затем очищаем и вводим заново, Enter применяет.
         app.on_key(key(KeyCode::Char('m')));
-        let new_dir = temp.0.join("new-models");
+        let new_dir = temp.path().join("new-models");
         let new_path_str = new_dir.display().to_string();
         
         // Очищаем предзаполненный путь через Backspace, затем вводим новый.
@@ -2046,7 +2029,7 @@ mod tests {
         assert_eq!(app.model_manager.models_dir(), new_dir);
         // Путь сохранён в config.toml.
         let saved_config: AppConfig =
-            toml::from_str(&fs::read_to_string(temp.0.join("config.toml")).unwrap()).unwrap();
+            toml::from_str(&fs::read_to_string(temp.config_file_path()).unwrap()).unwrap();
         assert_eq!(saved_config.models_dir, new_dir);
         // Профили со старым или пустым путём синхронизированы, собственный путь сохранён.
         assert_eq!(
@@ -2064,7 +2047,7 @@ mod tests {
     fn models_selection_delete_and_pull_finish_update_state() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         let model = |name: &str, size: u64| ModelInfo {
             name: name.to_string(),
             size,
@@ -2118,7 +2101,7 @@ mod tests {
     fn profile_editor_creates_updates_and_deletes_profiles() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         // Создание профиля через модальное окно.
@@ -2198,9 +2181,8 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut config = temp.config();
         config.language = Language::En;
-        let config_path = temp.0.join("config.toml");
-        let mut app = App::new(config, tx);
-        app.config_path_override = Some(config_path.clone());
+        let config_path = temp.config_file_path();
+        let mut app = temp_app_with_config(&temp, config, tx);
 
         app.on_key(key(KeyCode::Char('l')));
         assert_eq!(app.config.language, Language::Ru);
@@ -2221,8 +2203,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut config = temp.config();
         config.language = Language::En;
-        let mut app = App::new(config, tx);
-        app.config_path_override = Some(temp.0.join("config.toml"));
+        let mut app = temp_app_with_config(&temp, config, tx);
         app.active_tab = Tab::Profiles;
 
         // Редактор профиля — текстовый ввод: `l` попадает в поле.
@@ -2297,7 +2278,7 @@ mod tests {
     fn invalid_editor_input_keeps_modal_open() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
@@ -2323,7 +2304,7 @@ mod tests {
     fn duplicate_port_is_rejected_by_editor() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
@@ -2348,12 +2329,12 @@ mod tests {
     fn monitor_selection_and_log_scroll_keys() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut app = App::new(temp.config(), tx);
+        let mut app = temp_app(&temp, tx);
         app.profiles
             .upsert(InstanceProfile::new(
                 "second",
                 11435,
-                temp.0.join("models"),
+                temp.path().join("models"),
             ))
             .unwrap();
         app.active_tab = Tab::Monitor;

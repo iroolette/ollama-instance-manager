@@ -312,12 +312,13 @@ mod tests {
 
     #[test]
     fn instances_table_headers_fit_both_languages() {
-        use crate::config::AppConfig;
+        use crate::config::test_support::TempDir;
         use tokio::sync::mpsc;
 
         for lang in [Language::En, Language::Ru] {
+            let temp = TempDir::new();
             let (tx, _rx) = mpsc::unbounded_channel();
-            let mut config = AppConfig::default();
+            let mut config = temp.config();
             config.language = lang;
             let app = App::new(config, tx);
             let backend = TestBackend::new(80, 12);

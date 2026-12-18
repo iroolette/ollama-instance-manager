@@ -161,30 +161,48 @@ fn resolve_models_dir(
     }
 }
 
+/// Временный каталог для тестов, удаляемый при выходе из теста.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_support {
+    use super::AppConfig;
     use std::fs;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    struct TempDir(PathBuf);
+    /// Уникальный временный каталог с изолированными путями конфигурации и профилей.
+    pub(crate) struct TempDir(PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
+                .map(|duration| duration.as_nanos())
                 .unwrap_or_default();
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("ollama-manager-config-{nanos}-{id}"));
+            let path = std::env::temp_dir()
+                .join(format!("ollama-manager-test-{nanos}-{id}"));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
 
-        fn config_file_path(&self) -> PathBuf {
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+
+        pub(crate) fn config_file_path(&self) -> PathBuf {
             self.0.join("config.toml")
+        }
+
+        pub(crate) fn config(&self) -> AppConfig {
+            AppConfig {
+                models_dir: self.0.join("models"),
+                state_dir: self.0.join("run"),
+                profiles_file: self.0.join("profiles.toml"),
+                log_file: self.0.join("app.log"),
+                ..AppConfig::default()
+            }
         }
     }
 
@@ -193,6 +211,13 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::test_support::TempDir;
+    use std::fs;
 
     #[test]
     fn default_config_uses_env_or_home_for_models_dir() {
@@ -249,23 +274,19 @@ mod tests {
     fn save_and_load_roundtrip() {
         let temp = TempDir::new();
         let config = AppConfig {
-            models_dir: temp.0.join("models"),
-            state_dir: temp.0.join("run"),
-            profiles_file: temp.0.join("profiles.toml"),
-            log_file: temp.0.join("app.log"),
+            models_dir: temp.path().join("models"),
+            state_dir: temp.path().join("run"),
+            profiles_file: temp.path().join("profiles.toml"),
+            log_file: temp.path().join("app.log"),
             refresh_interval_ms: 500,
             ollama_binary: "ollama-test".to_string(),
             default_host: "0.0.0.0".to_string(),
             language: Language::Ru,
         };
 
-        // Сохраняем в кастомный путь
+        // Сохраняем только во временный каталог.
         let config_path = temp.config_file_path();
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        let contents = toml::to_string_pretty(&config).unwrap();
-        fs::write(&config_path, contents).unwrap();
+        config.save_to(&config_path).unwrap();
 
         // Загружаем (но AppConfig::load() использует свой путь, поэтому проверим roundtrip через toml)
         let loaded: AppConfig = toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
