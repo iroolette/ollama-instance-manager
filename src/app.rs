@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{
     Event, EventStream, KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind,
 };
 use futures::StreamExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
@@ -16,7 +17,7 @@ use crate::gpu::GpuInfo;
 use crate::monitor::SystemInfo;
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::profiles::{InstanceProfile, KvCacheType, ProfileStore};
-use crate::supervisor::InstanceSnapshot;
+use crate::supervisor::{InstanceSnapshot, Supervisor};
 use crate::ui::setup::TuiTerminal;
 use crate::ui::{self, CommandButton, UiLayout};
 
@@ -409,6 +410,17 @@ pub enum AppMessage {
     Error(String),
 }
 
+/// Действие над выбранным инстансом на вкладке «Монитор».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorAction {
+    /// Запустить инстанс.
+    Start,
+    /// Остановить инстанс.
+    Stop,
+    /// Перезапустить инстанс.
+    Restart,
+}
+
 /// Состояние TUI-приложения.
 pub struct App {
     /// Конфигурация приложения.
@@ -425,10 +437,16 @@ pub struct App {
     pub system: SystemInfo,
     /// Последние снимки инстансов.
     pub instances: Vec<InstanceSnapshot>,
+    /// Супервизор инстансов, общий с фоновыми задачами действий.
+    pub supervisor: Arc<Mutex<Supervisor>>,
     /// Хранилище профилей инстансов.
     pub profiles: ProfileStore,
     /// Индекс выбранного профиля в списке.
     pub profile_selected: usize,
+    /// Индекс выбранного профиля на вкладке «Монитор».
+    pub monitor_selected: usize,
+    /// Прокрутка логов выбранного инстанса (строк от конца).
+    pub monitor_log_scroll: usize,
     /// Открытое модальное окно вкладки «Профили».
     pub profile_modal: Option<ProfileModal>,
     /// Установленные модели.
@@ -460,6 +478,10 @@ impl App {
             status_message = Some(format!("Ошибка профиля по умолчанию: {err}"));
         }
 
+        let mut supervisor = Supervisor::new(&config);
+        supervisor.set_event_tx(tx.clone());
+        let supervisor = Arc::new(Mutex::new(supervisor));
+
         Self {
             config,
             active_tab: Tab::System,
@@ -468,8 +490,11 @@ impl App {
             gpu_error: None,
             system: SystemInfo::default(),
             instances: Vec::new(),
+            supervisor,
             profiles,
             profile_selected: 0,
+            monitor_selected: 0,
+            monitor_log_scroll: 0,
             profile_modal: None,
             models: Vec::new(),
             pull_progress: None,
@@ -488,6 +513,18 @@ impl App {
     /// Выбранный профиль, если список не пуст.
     pub fn selected_profile(&self) -> Option<&InstanceProfile> {
         self.profiles.profiles.values().nth(self.profile_selected)
+    }
+
+    /// Выбранный на вкладке «Монитор» профиль.
+    pub fn selected_monitor_profile(&self) -> Option<&InstanceProfile> {
+        self.profiles.profiles.values().nth(self.monitor_selected)
+    }
+
+    /// Снимок инстанса по имени профиля (если уже известен супервизору).
+    pub fn instance_snapshot(&self, profile_name: &str) -> Option<&InstanceSnapshot> {
+        self.instances
+            .iter()
+            .find(|snapshot| snapshot.profile_name == profile_name)
     }
 
     /// Обновить координаты кликабельных областей после отрисовки.
@@ -526,6 +563,22 @@ impl App {
             }
             KeyCode::Char('d') | KeyCode::Delete if self.active_tab == Tab::Profiles => {
                 self.open_delete_confirm();
+            }
+            KeyCode::Up if self.active_tab == Tab::Monitor => self.select_previous_monitor(),
+            KeyCode::Down if self.active_tab == Tab::Monitor => self.select_next_monitor(),
+            KeyCode::PageUp if self.active_tab == Tab::Monitor => self.scroll_monitor_logs(10),
+            KeyCode::PageDown if self.active_tab == Tab::Monitor => {
+                self.scroll_monitor_logs_down(10);
+            }
+            KeyCode::Home if self.active_tab == Tab::Monitor => self.monitor_log_scroll = 0,
+            KeyCode::Char('s') | KeyCode::Char('ы') if self.active_tab == Tab::Monitor => {
+                self.trigger_selected_monitor_action(MonitorAction::Start);
+            }
+            KeyCode::Char('o') | KeyCode::Char('щ') if self.active_tab == Tab::Monitor => {
+                self.trigger_selected_monitor_action(MonitorAction::Stop);
+            }
+            KeyCode::Char('r') | KeyCode::Char('к') if self.active_tab == Tab::Monitor => {
+                self.trigger_selected_monitor_action(MonitorAction::Restart);
             }
             _ => {}
         }
@@ -635,6 +688,40 @@ impl App {
         }
     }
 
+    /// Выбрать предыдущий профиль на вкладке «Монитор» (циклически).
+    fn select_previous_monitor(&mut self) {
+        let len = self.profiles.profiles.len();
+        if len == 0 {
+            self.monitor_selected = 0;
+            self.monitor_log_scroll = 0;
+            return;
+        }
+        self.monitor_selected = (self.monitor_selected + len - 1) % len;
+        self.monitor_log_scroll = 0;
+    }
+
+    /// Выбрать следующий профиль на вкладке «Монитор» (циклически).
+    fn select_next_monitor(&mut self) {
+        let len = self.profiles.profiles.len();
+        if len == 0 {
+            self.monitor_selected = 0;
+            self.monitor_log_scroll = 0;
+            return;
+        }
+        self.monitor_selected = (self.monitor_selected + 1) % len;
+        self.monitor_log_scroll = 0;
+    }
+
+    /// Прокрутить логи выбранного инстанса вверх (к более старым строкам).
+    fn scroll_monitor_logs(&mut self, delta: usize) {
+        self.monitor_log_scroll = self.monitor_log_scroll.saturating_add(delta).min(10_000);
+    }
+
+    /// Прокрутить логи выбранного инстанса вниз (к свежим строкам).
+    fn scroll_monitor_logs_down(&mut self, delta: usize) {
+        self.monitor_log_scroll = self.monitor_log_scroll.saturating_sub(delta);
+    }
+
     /// Удержать индекс выбора в пределах списка профилей.
     fn clamp_profile_selection(&mut self) {
         let len = self.profiles.profiles.len();
@@ -643,6 +730,68 @@ impl App {
         } else if self.profile_selected >= len {
             self.profile_selected = len - 1;
         }
+        self.clamp_monitor_selection();
+    }
+
+    /// Удержать индекс выбора на вкладке «Монитор» в пределах списка.
+    fn clamp_monitor_selection(&mut self) {
+        let len = self.profiles.profiles.len();
+        if len == 0 {
+            self.monitor_selected = 0;
+            self.monitor_log_scroll = 0;
+        } else if self.monitor_selected >= len {
+            self.monitor_selected = len - 1;
+        }
+    }
+
+    /// Запустить фоновое действие над выбранным инстансом.
+    fn trigger_selected_monitor_action(&mut self, action: MonitorAction) {
+        let Some(profile) = self.selected_monitor_profile().cloned() else {
+            self.status_message = Some("Нет профилей для управления инстансами.".to_string());
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.status_message = Some("Нет async runtime для управления инстансами.".to_string());
+            return;
+        };
+
+        let supervisor = self.supervisor.clone();
+        let tx = self.tx.clone();
+        let profile_name = profile.name.clone();
+        let action_label = match action {
+            MonitorAction::Start => "запуск",
+            MonitorAction::Stop => "остановка",
+            MonitorAction::Restart => "перезапуск",
+        };
+        self.status_message = Some(format!("{action_label}: {}", profile.name));
+
+        handle.spawn(async move {
+            let result = {
+                let mut sup = supervisor.lock().await;
+                match action {
+                    MonitorAction::Start => sup.start(&profile).await,
+                    MonitorAction::Stop => sup.stop(&profile_name).await,
+                    MonitorAction::Restart => sup.restart(&profile).await,
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let snapshots = {
+                        let mut sup = supervisor.lock().await;
+                        sup.refresh().await
+                    };
+                    let _ = tx.send(AppMessage::InstancesUpdated(snapshots));
+                }
+                Err(err) => {
+                    let snapshots = supervisor.lock().await.snapshots();
+                    let _ = tx.send(AppMessage::InstancesUpdated(snapshots));
+                    let _ = tx.send(AppMessage::Error(format!(
+                        "{action_label} {}: {err}",
+                        profile.name
+                    )));
+                }
+            }
+        });
     }
 
     /// Открыть модальное окно создания профиля.
@@ -780,6 +929,13 @@ impl App {
         match command {
             CommandButton::Tab(tab) => self.select_tab(tab),
             CommandButton::Quit => self.should_quit = true,
+            CommandButton::MonitorStart => {
+                self.trigger_selected_monitor_action(MonitorAction::Start)
+            }
+            CommandButton::MonitorStop => self.trigger_selected_monitor_action(MonitorAction::Stop),
+            CommandButton::MonitorRestart => {
+                self.trigger_selected_monitor_action(MonitorAction::Restart)
+            }
         }
     }
 }
@@ -800,17 +956,38 @@ pub async fn run(
     let mut ticker = tokio::time::interval(tick_duration);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    // Очистка осиротевших процессов по PID-файлам при старте приложения.
+    {
+        let supervisor = app.supervisor.clone();
+        let mut sup = supervisor.lock().await;
+        let cleanup = sup.cleanup_orphans().await;
+        let snapshots = sup.snapshots();
+        drop(sup);
+        if let Err(err) = cleanup {
+            app.status_message = Some(format!("Очистка осиротевших процессов: {err}"));
+        }
+        app.instances = snapshots;
+    }
+
+    let watcher = spawn_supervisor_watcher(
+        app.supervisor.clone(),
+        app.tx.clone(),
+        app.profile_names(),
+        tick_duration,
+    );
+
     loop {
         if app.should_quit {
             break;
         }
 
         let mut layout = UiLayout::default();
-        terminal
-            .draw(|frame| {
-                layout = ui::draw(frame, app);
-            })
-            .map_err(|err| AppError::Terminal(err.to_string()))?;
+        if let Err(err) = terminal.draw(|frame| {
+            layout = ui::draw(frame, app);
+        }) {
+            watcher.abort();
+            return Err(AppError::Terminal(err.to_string()));
+        }
         app.update_layout(layout);
 
         tokio::select! {
@@ -825,6 +1002,7 @@ pub async fn run(
                     Some(Ok(Event::Resize(_, _))) => {}
                     Some(Ok(_)) => {}
                     Some(Err(err)) => {
+                        watcher.abort();
                         return Err(AppError::Terminal(format!("ошибка чтения событий: {err}")));
                     }
                     None => break,
@@ -839,7 +1017,87 @@ pub async fn run(
         }
     }
 
+    watcher.abort();
     Ok(())
+}
+
+/// Вычислить новые строки лога относительно ранее отправленного хвоста.
+///
+/// Ищет максимальное перекрытие суффикса старого хвоста с префиксом нового;
+/// если перекрытия нет (файл усечён/перезаписан), возвращает весь хвост.
+fn log_delta(previous: Option<&[String]>, current: &[String]) -> Vec<String> {
+    let Some(previous) = previous else {
+        return current.to_vec();
+    };
+    if previous == current {
+        return Vec::new();
+    }
+    let max_overlap = previous.len().min(current.len());
+    let mut overlap = 0;
+    for size in (1..=max_overlap).rev() {
+        if previous[previous.len() - size..] == current[..size] {
+            overlap = size;
+            break;
+        }
+    }
+    if overlap == 0 {
+        return current.to_vec();
+    }
+    current[overlap..].to_vec()
+}
+
+/// Фоновая задача: периодически обновляет статусы/модели и хвосты логов.
+fn spawn_supervisor_watcher(
+    supervisor: Arc<Mutex<Supervisor>>,
+    tx: mpsc::UnboundedSender<AppMessage>,
+    initial_profiles: Vec<String>,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval.max(Duration::from_millis(100)));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut known_profiles = initial_profiles;
+        let mut sent_logs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+        loop {
+            ticker.tick().await;
+
+            let (snapshots, tails) = {
+                let mut sup = supervisor.lock().await;
+                let snapshots = sup.refresh().await;
+                for snapshot in &snapshots {
+                    if !known_profiles.contains(&snapshot.profile_name) {
+                        known_profiles.push(snapshot.profile_name.clone());
+                    }
+                }
+                let tails: Vec<(String, Vec<String>)> = known_profiles
+                    .iter()
+                    .map(|name| (name.clone(), sup.log_tail(name, 500)))
+                    .collect();
+                (snapshots, tails)
+            };
+
+            if tx.send(AppMessage::InstancesUpdated(snapshots)).is_err() {
+                break;
+            }
+            for (name, lines) in tails {
+                let previous = sent_logs.get(&name).map(Vec::as_slice);
+                let delta = log_delta(previous, &lines);
+                for line in delta {
+                    if tx
+                        .send(AppMessage::InstanceLog {
+                            profile_name: name.clone(),
+                            line,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                sent_logs.insert(name, lines);
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1074,5 +1332,62 @@ mod tests {
         };
         let error = editor.error.as_deref().unwrap_or_default();
         assert!(error.contains("занят"), "неожиданная ошибка: {error}");
+    }
+
+    #[test]
+    fn monitor_selection_and_log_scroll_keys() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(temp.config(), tx);
+        app.profiles
+            .upsert(InstanceProfile::new(
+                "second",
+                11435,
+                temp.0.join("models"),
+            ))
+            .unwrap();
+        app.active_tab = Tab::Monitor;
+
+        assert_eq!(app.monitor_selected, 0);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.monitor_selected, 1);
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.monitor_selected, 0);
+
+        app.on_key(key(KeyCode::PageUp));
+        assert_eq!(app.monitor_log_scroll, 10);
+        app.on_key(key(KeyCode::PageDown));
+        assert_eq!(app.monitor_log_scroll, 0);
+        app.on_key(key(KeyCode::PageUp));
+        app.on_key(key(KeyCode::Home));
+        assert_eq!(app.monitor_log_scroll, 0);
+
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.monitor_selected, 1);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.monitor_selected, 0);
+        assert_eq!(app.monitor_log_scroll, 0);
+    }
+
+    #[test]
+    fn log_delta_detects_appends_and_truncation() {
+        let first = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(
+            log_delta(None, &first),
+            vec!["a".to_string(), "b".to_string()]
+        );
+
+        let second = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(log_delta(Some(&first), &second), vec!["c".to_string()]);
+        assert!(log_delta(Some(&second), &second).is_empty());
+
+        // Сдвиг окна из 500 строк: уходит старая строка, приходит новая.
+        let prev: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+        let cur: Vec<String> = (1..501).map(|i| i.to_string()).collect();
+        assert_eq!(log_delta(Some(&prev), &cur), vec!["500".to_string()]);
+
+        // Файл перезаписан — возвращается весь новый хвост.
+        let reset = vec!["x".to_string()];
+        assert_eq!(log_delta(Some(&cur), &reset), vec!["x".to_string()]);
     }
 }

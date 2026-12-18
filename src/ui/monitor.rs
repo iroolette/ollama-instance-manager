@@ -1,47 +1,52 @@
-//! Вкладка «Монитор»: живой дашборд (ресурсы, инстансы, логи).
+//! Вкладка «Монитор»: живой дашборд (ресурсы, инстансы, действия, логи).
 //!
 //! Только отрисовка состояния `App`: компактные шкалы GPU/RAM сверху,
-//! таблица инстансов в центре и прокручиваемая панель логов снизу.
+//! таблица инстансов с выбором, кнопки управления, прокручиваемая панель
+//! логов выбранного инстанса снизу. Возвращает кликабельные области кнопок.
 
-use std::collections::BTreeMap;
-
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
 use ratatui::Frame;
 
+use crate::app::App;
 use crate::gpu::GpuInfo;
-use crate::monitor::{RamInfo, SystemInfo};
+use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
 use crate::ui::widgets::{format_mib, format_percent, format_temperature, usage_bar};
+use crate::ui::CommandButton;
 
 /// Отрисовать экран вкладки «Монитор».
-pub fn draw(
-    frame: &mut Frame,
-    area: Rect,
-    gpus: &[GpuInfo],
-    gpu_error: Option<&str>,
-    system: &SystemInfo,
-    instances: &[InstanceSnapshot],
-    logs: &BTreeMap<String, Vec<String>>,
-) {
-    let gpu_lines = if gpu_error.is_some() || gpus.is_empty() {
+///
+/// Возвращает кликабельные области кнопок действий (Запустить/Остановить/
+/// Перезапустить) для добавления в [`crate::ui::UiLayout`].
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Vec<(CommandButton, Rect)> {
+    let gpu_lines = if app.gpu_error.is_some() || app.gpus.is_empty() {
         1u16
     } else {
-        gpus.len() as u16
+        app.gpus.len() as u16
     };
     let resources_height = (gpu_lines.saturating_add(3)).clamp(4, 9);
     let chunks = Layout::vertical([
         Constraint::Length(resources_height),
         Constraint::Min(5),
-        Constraint::Length(8),
+        Constraint::Length(3),
+        Constraint::Length(10),
     ])
     .split(area);
 
-    draw_resources(frame, chunks[0], gpus, gpu_error, system.ram.as_ref());
-    draw_instances(frame, chunks[1], instances);
-    draw_logs(frame, chunks[2], logs);
+    draw_resources(
+        frame,
+        chunks[0],
+        &app.gpus,
+        app.gpu_error.as_deref(),
+        app.system.ram.as_ref(),
+    );
+    draw_instances(frame, chunks[1], app);
+    let buttons = draw_actions(frame, chunks[2]);
+    draw_logs(frame, chunks[3], app);
+    buttons
 }
 
 fn draw_resources(
@@ -95,38 +100,68 @@ fn draw_resources(
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn draw_instances(frame: &mut Frame, area: Rect, instances: &[InstanceSnapshot]) {
+fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
     let header = Row::new(vec![
         Cell::from("Профиль"),
         Cell::from("Статус"),
         Cell::from("PID"),
         Cell::from("Загруженные модели (VRAM)"),
     ])
-    .style(Style::default().add_modifier(Modifier::BOLD));
+    .style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
 
-    let rows: Vec<Row> = if instances.is_empty() {
+    let names = app.profile_names();
+    let rows: Vec<Row> = if names.is_empty() {
         vec![Row::new(vec![
-            Cell::from("Инстансы не запущены / не настроены"),
+            Cell::from("Профили не настроены"),
             Cell::from(""),
             Cell::from(""),
             Cell::from(""),
         ])]
     } else {
-        instances
+        names
             .iter()
-            .map(|instance| {
-                let status = match &instance.status {
-                    ServerStatus::Error(message) => format!("error: {message}"),
-                    other => other.label().to_string(),
+            .enumerate()
+            .map(|(index, name)| {
+                let selected = index == app.monitor_selected;
+                let row_style = if selected {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
                 };
-                let pid = instance
-                    .pid
+                let snapshot: Option<&InstanceSnapshot> = app.instance_snapshot(name);
+
+                let status_text = match snapshot.map(|snap| &snap.status) {
+                    Some(ServerStatus::Error(message)) => format!("error: {message}"),
+                    Some(status) => status.label().to_string(),
+                    None => ServerStatus::Stopped.label().to_string(),
+                };
+                let status_style = match snapshot.map(|snap| &snap.status) {
+                    Some(ServerStatus::Running) => Style::default().fg(Color::Green),
+                    Some(ServerStatus::Starting) | Some(ServerStatus::Stopping) => {
+                        Style::default().fg(Color::Yellow)
+                    }
+                    Some(ServerStatus::Error(_)) => Style::default().fg(Color::Red),
+                    _ => Style::default().fg(Color::DarkGray),
+                };
+                let status_cell = Cell::from(status_text).style(if selected {
+                    Style::default()
+                } else {
+                    status_style
+                });
+
+                let pid = snapshot
+                    .and_then(|snap| snap.pid)
                     .map(|pid| pid.to_string())
                     .unwrap_or_else(|| "—".to_string());
-                let models = if instance.loaded_models.is_empty() {
-                    "—".to_string()
-                } else {
-                    instance
+                let models = match snapshot {
+                    Some(snap) if !snap.loaded_models.is_empty() => snap
                         .loaded_models
                         .iter()
                         .map(|model| {
@@ -137,51 +172,108 @@ fn draw_instances(frame: &mut Frame, area: Rect, instances: &[InstanceSnapshot])
                             )
                         })
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    _ => "—".to_string(),
                 };
+
                 Row::new(vec![
-                    Cell::from(instance.profile_name.clone()),
-                    Cell::from(status),
+                    Cell::from(name.clone()),
+                    status_cell,
                     Cell::from(pid),
                     Cell::from(models),
                 ])
+                .style(row_style)
             })
             .collect()
     };
 
     let widths = [
         Constraint::Percentage(25),
-        Constraint::Length(14),
+        Constraint::Length(18),
         Constraint::Length(8),
         Constraint::Min(10),
     ];
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(Block::default().borders(Borders::ALL).title(" Инстансы "));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Инстансы (↑/↓ — выбор) "),
+        );
     frame.render_widget(table, area);
 }
 
-fn draw_logs(frame: &mut Frame, area: Rect, logs: &BTreeMap<String, Vec<String>>) {
-    let mut lines: Vec<String> = Vec::new();
-    for (profile_name, entries) in logs {
-        for entry in entries {
-            lines.push(format!("[{profile_name}] {entry}"));
+fn draw_actions(frame: &mut Frame, area: Rect) -> Vec<(CommandButton, Rect)> {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Действия: s — запустить, o — остановить, r — перезапустить, PgUp/PgDn — логи ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let chunks = Layout::horizontal([Constraint::Ratio(1, 3); 3])
+        .spacing(1)
+        .split(inner);
+    let buttons = [
+        (CommandButton::MonitorStart, " s Запустить ", Color::Green),
+        (CommandButton::MonitorStop, " o Остановить ", Color::Red),
+        (
+            CommandButton::MonitorRestart,
+            " r Перезапустить ",
+            Color::Yellow,
+        ),
+    ];
+
+    let mut rects = Vec::with_capacity(buttons.len());
+    for (index, (command, label, color)) in buttons.into_iter().enumerate() {
+        let rect = chunks[index];
+        let style = Style::default()
+            .fg(Color::Black)
+            .bg(color)
+            .add_modifier(Modifier::BOLD);
+        let paragraph = Paragraph::new(Line::from(label))
+            .style(style)
+            .alignment(Alignment::Center);
+        frame.render_widget(paragraph, rect);
+        rects.push((command, rect));
+    }
+    rects
+}
+
+fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
+    let selected_name = app.selected_monitor_profile().map(|profile| profile.name.clone());
+    let all_lines: Vec<&str> = selected_name
+        .as_deref()
+        .and_then(|name| app.logs.get(name))
+        .map(|lines| lines.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+
+    let visible = area.height.saturating_sub(2) as usize;
+    let total = all_lines.len();
+    let max_scroll = total.saturating_sub(visible);
+    let scroll = app.monitor_log_scroll.min(max_scroll);
+    let end = total.saturating_sub(scroll);
+    let start = end.saturating_sub(visible);
+
+    let mut lines: Vec<String> = all_lines[start..end]
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
+    if lines.is_empty() {
+        if selected_name.is_some() {
+            lines.push("Логи инстанса пока пусты.".to_string());
+        } else {
+            lines.push("Профиль не выбран.".to_string());
         }
     }
 
-    let visible = area.height.saturating_sub(2) as usize;
-    if lines.len() > visible {
-        let skip = lines.len() - visible;
-        lines.drain(0..skip);
-    }
-    if lines.is_empty() {
-        lines.push("Логи инстансов пока пусты.".to_string());
-    }
-
+    let title = match selected_name {
+        Some(name) => {
+            format!(" Логи: {name} (прокрутка {scroll}, PgUp/PgDn) ")
+        }
+        None => " Логи (профиль не выбран) ".to_string(),
+    };
     let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Логи (последние строки) ");
+    let block = Block::default().borders(Borders::ALL).title(title);
     frame.render_widget(Paragraph::new(text).block(block), area);
 }
