@@ -937,7 +937,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ollama-manager"
+name = "ollama-instance-manager"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppResult;
 use crate::profiles::ProfileStore;
 
-/// Настройки приложения `ollama-manager`.
+/// Настройки приложения `ollama-instance-manager`.
 ///
-/// Загружаются из `~/.config/ollama-manager/config.toml` (Linux).
+/// Загружаются из `~/.config/ollama-instance-manager/config.toml` (Linux).
 /// Отсутствие файла допустимо — используются значения по умолчанию.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -37,17 +37,17 @@ impl Default for AppConfig {
         let config_dir = dirs
             .as_ref()
             .map(|d| d.config_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(".ollama-manager/config"));
+            .unwrap_or_else(|| PathBuf::from(".ollama-instance-manager/config"));
         let data_dir = dirs
             .as_ref()
             .map(|d| d.data_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(".ollama-manager/data"));
+            .unwrap_or_else(|| PathBuf::from(".ollama-instance-manager/data"));
 
         Self {
             models_dir: data_dir.join("models"),
             state_dir: data_dir.join("run"),
             profiles_file: config_dir.join("profiles.toml"),
-            log_file: config_dir.join("ollama-manager.log"),
+            log_file: config_dir.join("ollama-instance-manager.log"),
             refresh_interval_ms: 1000,
             ollama_binary: "ollama".to_string(),
             default_host: "127.0.0.1".to_string(),
@@ -60,7 +60,7 @@ impl AppConfig {
     pub fn config_file_path() -> PathBuf {
         default_project_dirs()
             .map(|d| d.config_dir().join("config.toml"))
-            .unwrap_or_else(|| PathBuf::from(".ollama-manager/config/config.toml"))
+            .unwrap_or_else(|| PathBuf::from(".ollama-instance-manager/config/config.toml"))
     }
 
     /// Загрузить конфигурацию; при отсутствии файла вернуть `Default`.
@@ -160,7 +160,7 @@ impl AppConfig {
 }
 
 fn default_project_dirs() -> Option<ProjectDirs> {
-    ProjectDirs::from("dev", "ollama-manager", "ollama-manager")
+    ProjectDirs::from("dev", "ollama-instance-manager", "ollama-instance-manager")
 }
 
 #[cfg(test)]
