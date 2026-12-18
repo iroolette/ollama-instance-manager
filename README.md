@@ -1,4 +1,4 @@
-# ollama-manager
+# ollama-instance-manager
 
 Локальная терминальная утилита (TUI в стиле `htop`/`btop`) для Linux, которая
 управляет несколькими независимыми инстансами Ollama на разных видеокартах NVIDIA.
@@ -16,6 +16,9 @@ cargo run
 cargo check
 cargo test
 cargo build --release
+# или после сборки:
+# ./target/release/ollama-instance-manager
+# ./target/release/oim  (короткая команда)
 ```
 
 Требования: Linux, Rust (edition 2021), для реального мониторинга GPU — NVIDIA
@@ -39,11 +42,11 @@ cargo build --release
 
 ## Конфигурация и логи
 
-- Конфиг: `~/.config/ollama-manager/config.toml` (создаётся/читается через `directories`).
-- Профили: `~/.config/ollama-manager/profiles.toml`.
-- Общая папка моделей: `~/.local/share/ollama-manager/models`.
-- PID и логи инстансов: `~/.local/share/ollama-manager/run/`.
-- Лог утилиты: `~/.config/ollama-manager/ollama-manager.log` — единственный вывод
+- Конфиг: `~/.config/ollama-instance-manager/config.toml` (создаётся/читается через `directories`).
+- Профили: `~/.config/ollama-instance-manager/profiles.toml`.
+- Общая папка моделей: `~/.local/share/ollama-instance-manager/models`.
+- PID и логи инстансов: `~/.local/share/ollama-instance-manager/run/`.
+- Лог утилиты: `~/.config/ollama-instance-manager/ollama-instance-manager.log` — единственный вывод
   `tracing`, в stdout/stderr во время TUI ничего не пишется.
 
 ## Структура

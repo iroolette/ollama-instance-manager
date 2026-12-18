@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Правила работы над `ollama-manager` (MVP из `INIT_PROMPT.md` и `PLAN.md`).
+Правила работы над `ollama-instance-manager` (MVP из `INIT_PROMPT.md` и `PLAN.md`).
 
 ## Обязательные правила
 
