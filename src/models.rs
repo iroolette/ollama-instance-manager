@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use nix::sys::statvfs::statvfs;
 use tokio::sync::mpsc;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
 use crate::profiles::InstanceProfile;
 use crate::supervisor::Supervisor;
@@ -96,6 +96,118 @@ impl ModelManager {
     /// Список установленных моделей через `OllamaClient::tags()`.
     pub async fn list_installed(&self, client: &OllamaClient) -> AppResult<Vec<ModelInfo>> {
         client.tags().await
+    }
+
+    /// Офлайн-чтение папки моделей: рекурсивно обходим только manifests.
+    pub fn list_installed_offline(&self) -> AppResult<Vec<ModelInfo>> {
+        let manifests_dir = self.models_dir.join("manifests");
+        if !manifests_dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut models = Vec::new();
+        self.walk_manifests_dir(&manifests_dir, &manifests_dir, &mut models)?;
+        
+        models.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(models)
+    }
+
+    /// Рекурсивный обход manifests для сбора моделей.
+    fn walk_manifests_dir(&self, current: &Path, base: &Path, models: &mut Vec<ModelInfo>) -> AppResult<()> {
+        let entries = std::fs::read_dir(current).map_err(|e| {
+            io::Error::new(io::ErrorKind::Other, format!("read_dir {}: {e}", current.display()))
+        })?;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            
+            if path.is_dir() {
+                // Игнорируем скрытые папки
+                if !file_name.starts_with('.') {
+                    self.walk_manifests_dir(&path, base, models)?;
+                }
+            } else if path.is_file() {
+                // Игнорируем скрытые файлы
+                if !file_name.starts_with('.') {
+                    if let Ok(model) = self.parse_manifest_file(&path, base) {
+                        models.push(model);
+                    }
+                }
+            }
+        }
+        
+        Ok(())
+    }
+
+    /// Парсинг пути манифеста в имя модели и чтение метаданных.
+    fn parse_manifest_file(&self, path: &Path, base: &Path) -> AppResult<ModelInfo> {
+        // Путь относительно manifests/
+        let rel = path.strip_prefix(base).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "path must be under base")
+        })?;
+        
+        let parts: Vec<_> = rel.components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .collect();
+        
+        // Ожидаем manifests/<registry>/...
+        if parts.len() < 2 {
+            return Err(AppError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid manifest path",
+            )));
+        }
+        
+        // Последний компонент - тег
+        let tag = parts.last().unwrap_or(&"latest");
+        
+        // Определяем имя модели в зависимости от структуры пути
+        // Структуры:
+        // - manifests/<registry>/library/<name>/<tag> → <name>:<tag>
+        // - manifests/<registry>/<user>/<name>/<tag> → <user>/<name>:<tag>
+        // - manifests/<registry>/<namespace>/<name>/<tag> → <registry>/<namespace>/<name>:<tag>
+        let name = if parts.len() == 3 {
+            // library/<name>/<tag> → name
+            parts[1].to_string()
+        } else if parts.len() == 4 {
+            // user/<name>/<tag> или namespace/<name>/<tag> → user/name
+            format!("{}/{}", parts[1], parts[2])
+        } else if parts.len() == 5 {
+            // registry.ollama.ai/library/<name>/<tag> или registry.ollama.ai/<user>/<name>/<tag>
+            if parts[1] == "library" {
+                // registry.ollama.ai/library/<name>/<tag> → name
+                parts[2].to_string()
+            } else {
+                // registry.ollama.ai/<user>/<name>/<tag> → user/name
+                format!("{}/{}", parts[1], parts[2])
+            }
+        } else {
+            // Фоллбек: используем предпоследний компонент
+            parts[parts.len() - 2].to_string()
+        };
+        
+        let full_name = format!("{}:{}", name, tag);
+        
+        // Читаем размер и время модификации манифеста
+        let metadata = std::fs::metadata(path)
+            .map_err(|e| AppError::Io(e))?;
+        let size = metadata.len();
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .map(|t| {
+                use std::time::UNIX_EPOCH;
+                let duration = t.duration_since(UNIX_EPOCH).unwrap_or_default();
+                format!("{}", duration.as_secs())
+            });
+        
+        Ok(ModelInfo {
+            name: full_name,
+            size,
+            modified_at,
+            digest: None,
+        })
     }
 
     /// Удалить модель через `OllamaClient::delete()`.
@@ -258,5 +370,94 @@ mod tests {
         let result = manager.pull("test:7b", &mut supervisor, tx).await;
         // Ожидаем либо ошибку запуска/загрузки, либо успех, если ollama есть.
         assert!(result.is_ok() || result.is_err());
+    }
+
+    #[test]
+    fn list_installed_offline_reads_manifests_correctly() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        let manifests_dir = models_dir.join("manifests");
+        
+        // Создаём структуру:
+        // manifests/registry.ollama.ai/library/<name>/<tag>
+        // manifests/registry.ollama.ai/<user>/<name>/<tag>
+        let lib_dir = manifests_dir.join("registry.ollama.ai").join("library").join("llama3").join("70b");
+        let user_dir = manifests_dir.join("registry.ollama.ai").join("myuser").join("mymodel").join("v1");
+        
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        
+        // Создаём файлы-манифесты
+        std::fs::write(lib_dir.join("70b"), br#"{"config":{}}"#).unwrap();
+        std::fs::write(user_dir.join("v1"), br#"{"config":{}}"#).unwrap();
+        
+        let manager = ModelManager::new(models_dir);
+        let models = manager.list_installed_offline().unwrap();
+        
+        // Должно быть 2 модели:
+        // - llama3:70b (library)
+        // - myuser/mymodel:v1 (user)
+        assert_eq!(models.len(), 2);
+        
+        let mut names: Vec<_> = models.iter().map(|m| m.name.as_str()).collect();
+        names.sort();
+        
+        assert!(names.contains(&"llama3:70b"));
+        assert!(names.contains(&"myuser/mymodel:v1"));
+    }
+
+    #[test]
+    fn list_installed_offline_ignores_hidden_and_non_manifest_dirs() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        let manifests_dir = models_dir.join("manifests");
+        
+        // Создаём скрытые папки и файлы
+        std::fs::create_dir_all(manifests_dir.join(".hidden").join("model").join("tag")).unwrap();
+        std::fs::create_dir_all(manifests_dir.join("registry.ollama.ai").join("library").join("model1").join("latest")).unwrap();
+        
+        // Создаём файл в скрытой папке
+        std::fs::write(
+            manifests_dir.join(".hidden").join("model").join("tag").join("latest"),
+            br#"{"config":{}}"#
+        ).unwrap();
+        
+        // Создаём нормальный файл
+        std::fs::write(
+            manifests_dir.join("registry.ollama.ai").join("library").join("model1").join("latest").join("latest"),
+            br#"{"config":{}}"#
+        ).unwrap();
+        
+        let manager = ModelManager::new(models_dir);
+        let models = manager.list_installed_offline().unwrap();
+        
+        // Должна быть только одна модель (не скрытая)
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "model1:latest");
+    }
+
+    #[test]
+    fn list_installed_offline_empty_dir() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        let manifests_dir = models_dir.join("manifests");
+        
+        std::fs::create_dir_all(&manifests_dir).unwrap();
+        
+        let manager = ModelManager::new(models_dir);
+        let models = manager.list_installed_offline().unwrap();
+        
+        assert_eq!(models.len(), 0);
+    }
+
+    #[test]
+    fn list_installed_offline_no_manifests_dir() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        
+        let manager = ModelManager::new(models_dir);
+        let models = manager.list_installed_offline().unwrap();
+        
+        assert_eq!(models.len(), 0);
     }
 }
