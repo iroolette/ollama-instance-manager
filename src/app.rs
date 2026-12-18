@@ -627,7 +627,16 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
+            KeyCode::Char('q')
+                if self.profile_modal.is_none() && self.model_modal.is_none() =>
+            {
+                self.should_quit = true
+            }
+            KeyCode::Esc
+                if self.profile_modal.is_none() && self.model_modal.is_none() =>
+            {
+                self.should_quit = true
+            }
             KeyCode::Char('1') | KeyCode::F(1) => self.select_tab(Tab::System),
             KeyCode::Char('2') | KeyCode::F(2) => self.select_tab(Tab::Profiles),
             KeyCode::Char('3') | KeyCode::F(3) => self.select_tab(Tab::Models),
@@ -732,24 +741,38 @@ impl App {
     }
 
     /// Обработать клавишу в модальном окне ввода пути к папке моделей.
-    fn on_models_dir_input_key(&mut self, key: KeyEvent, input: &mut ModelsDirInput) {
+    fn on_models_dir_input_key(&mut self, key: KeyEvent) {
+        if self.model_modal.is_none() {
+            return;
+        }
         match key.code {
-            KeyCode::Esc => return,
+            KeyCode::Esc => {
+                self.model_modal = None;
+            }
             KeyCode::Enter => {
+                let Some(ModelsModal::ModelsDir(input)) = &self.model_modal else {
+                    return;
+                };
                 let new_path = input.input.trim().to_string();
                 if new_path.is_empty() {
-                    input.error = Some("Введите путь к папке моделей.".to_string());
+                    if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
+                        input.error = Some("Введите путь к папке моделей.".to_string());
+                    }
                 } else {
                     self.apply_models_dir_change(new_path);
                 }
             }
             KeyCode::Backspace => {
-                input.input.pop();
-                input.error = None;
+                if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
+                    input.input.pop();
+                    input.error = None;
+                }
             }
             KeyCode::Char(ch) => {
-                input.input.push(ch);
-                input.error = None;
+                if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
+                    input.input.push(ch);
+                    input.error = None;
+                }
             }
             _ => {}
         }
@@ -855,20 +878,50 @@ impl App {
                 }
                 _ => {}
             },
-            ModelsModal::ModelsDir(input) => {
-                let close = {
-                    let should_close = matches!(key.code, KeyCode::Esc);
-                    if !should_close {
-                        self.on_models_dir_input_key(key, input);
-                        // Закрываем окно, если путь успешно применён
-                        matches!(self.model_modal, None)
-                    } else {
-                        true
+            ModelsModal::ModelsDir(_) => {
+                let mut should_close = false;
+                match key.code {
+                    KeyCode::Esc => should_close = true,
+                    KeyCode::Enter => {
+                        // Проверяем, не пустой ли путь перед обработкой.
+                        let is_empty = matches!(&modal, ModelsModal::ModelsDir(input) if input.input.trim().is_empty());
+                        if is_empty {
+                            // Пустой путь: оставляем окно открытым, добавляем ошибку.
+                            if let ModelsModal::ModelsDir(input) = &mut modal {
+                                input.error = Some("Введите путь к папке моделей.".to_string());
+                            }
+                        } else {
+                            // Путь валиден: закрываем окно и применяем.
+                            should_close = true;
+                        }
                     }
-                };
-                if close {
+                    KeyCode::Backspace => {
+                        if let ModelsModal::ModelsDir(input) = &mut modal {
+                            input.input.pop();
+                            input.error = None;
+                        }
+                    }
+                    KeyCode::Char(ch) => {
+                        if let ModelsModal::ModelsDir(input) = &mut modal {
+                            input.input.push(ch);
+                            input.error = None;
+                        }
+                    }
+                    _ => {}
+                }
+                if should_close {
+                    // Для Enter с непустым путем нужно применить изменение.
+                    if key.code == KeyCode::Enter {
+                        if let ModelsModal::ModelsDir(input) = &modal {
+                            let path = input.input.trim().to_string();
+                            self.apply_models_dir_change(path);
+                        }
+                    }
                     return;
                 }
+                // Оставляем окно открытым.
+                self.model_modal = Some(modal);
+                return;
             }
         }
 
@@ -1728,6 +1781,52 @@ mod tests {
         app.on_key(key(KeyCode::Esc));
         assert!(app.model_modal.is_none());
         assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn models_dir_hotkey_opens_modal_and_apply_updates_config() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(temp.config(), tx);
+        app.active_tab = Tab::Models;
+        let original_dir = app.config.models_dir.clone();
+
+        // Хоткей m открывает модальное окно ввода пути.
+        app.on_key(key(KeyCode::Char('m')));
+        let Some(ModelsModal::ModelsDir(input)) = &app.model_modal else {
+            panic!("модальное окно пути должно открыться");
+        };
+        assert_eq!(input.input, original_dir.display().to_string());
+
+        // Отмена по Esc не меняет конфигурацию.
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.model_modal.is_none());
+        assert_eq!(app.config.models_dir, original_dir);
+
+        // Смена пути: открываем, вводим новый (добавляя к предзаполненному),
+        // затем очищаем и вводим заново, Enter применяет.
+        app.on_key(key(KeyCode::Char('m')));
+        let new_dir = temp.0.join("new-models");
+        let new_path_str = new_dir.display().to_string();
+        
+        // Очищаем предзаполненный путь через Backspace, затем вводим новый.
+        for _ in 0..original_dir.display().to_string().chars().count() {
+            app.on_key(key(KeyCode::Backspace));
+        }
+        for ch in new_path_str.chars() {
+            app.on_key(key(KeyCode::Char(ch)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.model_modal.is_none());
+        assert_eq!(app.config.models_dir, new_dir);
+        assert_eq!(app.model_manager.models_dir(), new_dir);
+        // Профили обновлены.
+        assert!(
+            app.profiles
+                .profiles
+                .values()
+                .all(|profile| profile.models_dir == new_dir)
+        );
     }
 
     #[test]

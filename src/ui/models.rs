@@ -49,6 +49,7 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines = vec![Line::from(vec![
         Span::styled("Папка: ", Style::default().fg(MUTED)),
         Span::raw(app.config.models_dir.display().to_string()),
+        Span::styled("  [m] — сменить", Style::default().fg(ACCENT)),
     ])];
 
     if let Some(disk) = &app.system.disk {
