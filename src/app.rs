@@ -1090,9 +1090,7 @@ impl App {
                 manager.list_installed(&client).await
             } else {
                 // Если нет активных инстансов, читаем из директории напрямую
-                Err(crate::error::AppError::NotImplemented(
-                    "нет запущенных инстансов для получения списка моделей"
-                ))
+                manager.list_installed_offline()
             };
             
             drop(sup);
