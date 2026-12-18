@@ -1,6 +1,6 @@
 //! Пути, TOML-конфигурация и настройки приложения.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -130,7 +130,11 @@ impl AppConfig {
 
     /// Сохранить конфигурацию в TOML.
     pub fn save(&self) -> AppResult<()> {
-        let path = Self::config_file_path();
+        self.save_to(&Self::config_file_path())
+    }
+
+    /// Сохранить конфигурацию в указанный файл (используется также в тестах).
+    pub fn save_to(&self, path: &Path) -> AppResult<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

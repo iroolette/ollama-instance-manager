@@ -14,9 +14,9 @@ use tokio::sync::{mpsc, Mutex};
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::gpu::GpuInfo;
-use crate::i18n::Language;
+use crate::i18n::{Dict, Language};
 use crate::models::ModelManager;
-use crate::monitor::SystemInfo;
+use crate::monitor::{self, PortState, PortStatus, SystemInfo};
 use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
 use crate::profiles::{InstanceProfile, KvCacheType, ProfileStore};
 use crate::supervisor::{InstanceSnapshot, Supervisor};
@@ -116,20 +116,20 @@ impl ProfileField {
     ];
 
     /// Подпись поля в форме.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: Language) -> &'static str {
         match self {
-            Self::Name => "Имя профиля",
-            Self::Gpu => "GPU (CUDA_VISIBLE_DEVICES)",
-            Self::Port => "Порт",
-            Self::Host => "Хост (OLLAMA_HOST)",
-            Self::ModelsDir => "Папка моделей (OLLAMA_MODELS)",
-            Self::ContextLength => "Контекст (OLLAMA_CONTEXT_LENGTH)",
-            Self::NumParallel => "Параллелизм (OLLAMA_NUM_PARALLEL)",
-            Self::MaxLoadedModels => "Макс. моделей (OLLAMA_MAX_LOADED_MODELS)",
-            Self::KeepAlive => "Keep-alive (OLLAMA_KEEP_ALIVE)",
-            Self::FlashAttention => "Flash attention (true/false)",
-            Self::KvCacheType => "KV-кэш (f16/q8_0/q4_0)",
-            Self::ExtraArgs => "Доп. аргументы (через пробел)",
+            Self::Name => Dict::field_name(lang),
+            Self::Gpu => Dict::field_gpu(lang),
+            Self::Port => Dict::field_port(lang),
+            Self::Host => Dict::field_host(lang),
+            Self::ModelsDir => Dict::field_models_dir(lang),
+            Self::ContextLength => Dict::field_context_length(lang),
+            Self::NumParallel => Dict::field_num_parallel(lang),
+            Self::MaxLoadedModels => Dict::field_max_loaded_models(lang),
+            Self::KeepAlive => Dict::field_keep_alive(lang),
+            Self::FlashAttention => Dict::field_flash_attention(lang),
+            Self::KvCacheType => Dict::field_kv_cache_type(lang),
+            Self::ExtraArgs => Dict::field_extra_args(lang),
         }
     }
 
@@ -269,24 +269,22 @@ impl ProfileEditor {
     }
 
     /// Собрать и провалидировать профиль из текущих значений полей.
-    pub fn to_profile(&self) -> AppResult<InstanceProfile> {
+    pub fn to_profile(&self, lang: Language) -> AppResult<InstanceProfile> {
         let name = self.value(ProfileField::Name).trim().to_string();
-        let gpu_index = parse_optional_u32("GPU", self.value(ProfileField::Gpu))?;
+        let gpu_index = parse_optional_u32(lang, "GPU", self.value(ProfileField::Gpu))?;
         let port_text = self.value(ProfileField::Port).trim();
         let port = if port_text.is_empty() {
             0
         } else {
             port_text.parse::<u16>().map_err(|_| {
-                AppError::InvalidProfile(format!(
-                    "порт должен быть числом 1..=65535, получено \"{port_text}\""
-                ))
+                AppError::InvalidProfile(Dict::profile_port_not_number(lang, port_text))
             })?
         };
         let host = self.value(ProfileField::Host).trim().to_string();
         let models_dir_text = self.value(ProfileField::ModelsDir).trim();
         if models_dir_text.is_empty() {
             return Err(AppError::InvalidProfile(
-                "папка моделей не может быть пустой".to_string(),
+                Dict::profiles_dir_empty(lang).to_string(),
             ));
         }
         let keep_alive_text = self.value(ProfileField::KeepAlive).trim();
@@ -303,26 +301,48 @@ impl ProfileEditor {
             host,
             models_dir: PathBuf::from(models_dir_text),
             keep_alive,
-            num_parallel: parse_optional_u32("параллелизм", self.value(ProfileField::NumParallel))?,
+            num_parallel: parse_optional_u32(
+                lang,
+                Dict::field_num_parallel(lang),
+                self.value(ProfileField::NumParallel),
+            )?,
             max_loaded_models: parse_optional_u32(
-                "макс. моделей",
+                lang,
+                Dict::field_max_loaded_models(lang),
                 self.value(ProfileField::MaxLoadedModels),
             )?,
             context_length: parse_optional_u32(
-                "контекст",
+                lang,
+                Dict::field_context_length(lang),
                 self.value(ProfileField::ContextLength),
             )?,
             flash_attention: parse_optional_bool(
-                "flash attention",
+                lang,
+                Dict::field_flash_attention(lang),
                 self.value(ProfileField::FlashAttention),
             )?,
-            kv_cache_type: parse_kv_cache_type(self.value(ProfileField::KvCacheType))?,
+            kv_cache_type: parse_kv_cache_type(lang, self.value(ProfileField::KvCacheType))?,
             extra_args: self
                 .value(ProfileField::ExtraArgs)
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
         };
+        if profile.name.trim().is_empty() {
+            return Err(AppError::InvalidProfile(
+                Dict::profile_name_empty(lang).to_string(),
+            ));
+        }
+        if profile.port == 0 {
+            return Err(AppError::InvalidProfile(
+                Dict::profile_port_range(lang).to_string(),
+            ));
+        }
+        if profile.host.trim().is_empty() {
+            return Err(AppError::InvalidProfile(
+                Dict::profile_host_empty(lang).to_string(),
+            ));
+        }
         profile.validate()?;
         Ok(profile)
     }
@@ -388,19 +408,31 @@ fn optional_u32(value: Option<u32>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-fn parse_optional_u32(label: &str, raw: &str) -> AppResult<Option<u32>> {
+/// Текст ошибки без языкового префикса `AppError`.
+fn error_detail(err: &AppError) -> String {
+    match err {
+        AppError::Io(err) => err.to_string(),
+        AppError::TomlDeserialize(err) => err.to_string(),
+        AppError::TomlSerialize(err) => err.to_string(),
+        AppError::Http(err) => err.to_string(),
+        AppError::Terminal(message)
+        | AppError::Gpu(message)
+        | AppError::InvalidProfile(message) => message.clone(),
+        AppError::NotImplemented(name) => (*name).to_string(),
+    }
+}
+
+fn parse_optional_u32(lang: Language, label: &str, raw: &str) -> AppResult<Option<u32>> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
     }
-    raw.parse::<u32>().map(Some).map_err(|_| {
-        AppError::InvalidProfile(format!(
-            "{label}: ожидается целое неотрицательное число, получено \"{raw}\""
-        ))
-    })
+    raw.parse::<u32>()
+        .map(Some)
+        .map_err(|_| AppError::InvalidProfile(Dict::expected_uint(lang, label, raw)))
 }
 
-fn parse_optional_bool(label: &str, raw: &str) -> AppResult<Option<bool>> {
+fn parse_optional_bool(lang: Language, label: &str, raw: &str) -> AppResult<Option<bool>> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
@@ -408,13 +440,11 @@ fn parse_optional_bool(label: &str, raw: &str) -> AppResult<Option<bool>> {
     match raw.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" | "да" => Ok(Some(true)),
         "false" | "0" | "no" | "off" | "нет" => Ok(Some(false)),
-        _ => Err(AppError::InvalidProfile(format!(
-            "{label}: ожидается true/false, получено \"{raw}\""
-        ))),
+        _ => Err(AppError::InvalidProfile(Dict::expected_bool(lang, label, raw))),
     }
 }
 
-fn parse_kv_cache_type(raw: &str) -> AppResult<Option<KvCacheType>> {
+fn parse_kv_cache_type(lang: Language, raw: &str) -> AppResult<Option<KvCacheType>> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
@@ -423,9 +453,7 @@ fn parse_kv_cache_type(raw: &str) -> AppResult<Option<KvCacheType>> {
         "f16" => Ok(Some(KvCacheType::F16)),
         "q8_0" => Ok(Some(KvCacheType::Q8_0)),
         "q4_0" => Ok(Some(KvCacheType::Q4_0)),
-        _ => Err(AppError::InvalidProfile(format!(
-            "KV-кэш: допустимо f16, q8_0 или q4_0, получено \"{raw}\""
-        ))),
+        _ => Err(AppError::InvalidProfile(Dict::invalid_kv_cache(lang, raw))),
     }
 }
 
@@ -523,21 +551,24 @@ pub struct App {
     pub layout: UiLayout,
     /// Отправитель сообщений для фоновых задач, запускаемых по действию.
     pub tx: mpsc::UnboundedSender<AppMessage>,
+    /// Переопределение пути сохранения `config.toml` (используется в тестах).
+    config_path_override: Option<PathBuf>,
 }
 
 impl App {
     /// Создать приложение с пустым состоянием.
     pub fn new(config: AppConfig, tx: mpsc::UnboundedSender<AppMessage>) -> Self {
+        let lang = config.language;
         let mut status_message = None;
         let mut profiles = match ProfileStore::load(&config.profiles_file) {
             Ok(store) => store,
             Err(err) => {
-                status_message = Some(format!("Ошибка загрузки профилей: {err}"));
+                status_message = Some(Dict::profiles_load_error(lang, &error_detail(&err)));
                 ProfileStore::default()
             }
         };
         if let Err(err) = profiles.ensure_default(config.models_dir.clone()) {
-            status_message = Some(format!("Ошибка профиля по умолчанию: {err}"));
+            status_message = Some(Dict::default_profile_error(lang, &error_detail(&err)));
         }
 
         let mut supervisor = Supervisor::new(&config);
@@ -545,7 +576,7 @@ impl App {
         let supervisor = Arc::new(Mutex::new(supervisor));
         let model_manager = ModelManager::new(config.models_dir.clone());
 
-        Self {
+        let mut app = Self {
             config,
             active_tab: Tab::System,
             should_quit: false,
@@ -569,7 +600,10 @@ impl App {
             status_message,
             layout: UiLayout::default(),
             tx,
-        }
+            config_path_override: None,
+        };
+        app.refresh_ports();
+        app
     }
 
     /// Имена профилей в порядке отображения списка.
@@ -613,11 +647,82 @@ impl App {
         }
     }
 
+    /// Открыто ли модальное окно с текстовым вводом.
+    fn is_text_input_modal_open(&self) -> bool {
+        matches!(self.profile_modal, Some(ProfileModal::Editor(_)))
+            || matches!(
+                self.model_modal,
+                Some(ModelsModal::Pull(_) | ModelsModal::ModelsDir(_))
+            )
+    }
+
+    /// Сохранить конфигурацию (с учётом тестового переопределения пути).
+    fn save_config(&self) -> AppResult<()> {
+        match &self.config_path_override {
+            Some(path) => self.config.save_to(path),
+            None => self.config.save(),
+        }
+    }
+
+    /// Является ли клавиша переключателем языка в текущем состоянии UI.
+    ///
+    /// В текстовых модальных окнах и в подтверждениях удаления (где `д` —
+    /// это «да») кириллический алиас не перехватывается.
+    fn is_language_toggle_key(&self, code: KeyCode) -> bool {
+        if self.is_text_input_modal_open() {
+            return false;
+        }
+        match code {
+            KeyCode::Char('l' | 'L') => true,
+            KeyCode::Char('д' | 'Д') => {
+                !matches!(self.profile_modal, Some(ProfileModal::Delete(_)))
+                    && !matches!(self.model_modal, Some(ModelsModal::Delete(_)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Переключить язык интерфейса и сразу сохранить конфигурацию.
+    pub fn toggle_language(&mut self) {
+        self.config.language = self.config.language.toggle();
+        if let Err(err) = self.save_config() {
+            let lang = self.config.language;
+            self.status_message = Some(Dict::config_save_error(lang, &error_detail(&err)));
+        }
+    }
+
+    /// Порты активных управляемых инстансов.
+    fn active_instance_ports(&self) -> Vec<u16> {
+        self.instances
+            .iter()
+            .filter(|snapshot| snapshot.status.is_active())
+            .filter_map(|snapshot| {
+                self.profiles
+                    .get(&snapshot.profile_name)
+                    .map(|profile| profile.port)
+            })
+            .collect()
+    }
+
+    /// Перепроверить порты текущих профилей и обновить список на вкладке «Система».
+    fn refresh_ports(&mut self) {
+        let mut ports = monitor::collect_ports(&self.config, &self.profiles);
+        let active_ports = self.active_instance_ports();
+        mark_instance_ports(&mut ports, &active_ports);
+        self.system.ports = ports;
+    }
+
     /// Обработать нажатие клавиши.
     ///
     /// Пока открыто модальное окно, все клавиши (включая `q` и `1`-`4`)
     /// направляются в него: глобальные хоткеи и выход не срабатывают.
+    /// Переключение языка доступно везде, кроме модальных окон текстового ввода.
     pub fn on_key(&mut self, key: KeyEvent) {
+        if self.is_language_toggle_key(key.code) {
+            self.toggle_language();
+            return;
+        }
+
         if self.profile_modal.is_some() {
             self.on_modal_key(key);
             return;
@@ -698,7 +803,7 @@ impl App {
                 KeyCode::Esc => return,
                 KeyCode::Enter => match self.apply_editor(editor) {
                     Ok(()) => return,
-                    Err(err) => editor.error = Some(err.to_string()),
+                    Err(err) => editor.error = Some(error_detail(&err)),
                 },
                 KeyCode::Tab | KeyCode::Down => editor.focus_next(),
                 KeyCode::BackTab | KeyCode::Up => editor.focus_previous(),
@@ -751,13 +856,14 @@ impl App {
                 self.model_modal = None;
             }
             KeyCode::Enter => {
+                let lang = self.config.language;
                 let Some(ModelsModal::ModelsDir(input)) = &self.model_modal else {
                     return;
                 };
                 let new_path = input.input.trim().to_string();
                 if new_path.is_empty() {
                     if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
-                        input.error = Some("Введите путь к папке моделей.".to_string());
+                        input.error = Some(Dict::models_dir_required(lang).to_string());
                     }
                 } else {
                     self.apply_models_dir_change(new_path);
@@ -781,22 +887,21 @@ impl App {
 
     /// Применить изменение пути к папке моделей.
     fn apply_models_dir_change(&mut self, new_path: String) {
+        let lang = self.config.language;
         let new_dir = PathBuf::from(&new_path);
-        
+
         // Создаём директорию, если её нет
         if let Err(err) = std::fs::create_dir_all(&new_dir) {
             if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
-                input.error = Some(format!("Не удалось создать директорию: {err}"));
+                input.error = Some(Dict::create_dir_error(lang, &err.to_string()));
             }
             return;
         }
 
-        // Обновляем конфигурацию
+        // Обновляем конфигурацию и применяем изменения в памяти даже при
+        // ошибке сохранения, чтобы пользователь увидел причину в статусе.
         self.config.models_dir = new_dir.clone();
-        if let Err(err) = self.config.save() {
-            self.status_message = Some(format!("Ошибка сохранения конфигурации: {err}"));
-            return;
-        }
+        let config_save_result = self.save_config();
 
         // Обновляем менеджер моделей
         self.model_manager = ModelManager::new(new_dir.clone());
@@ -809,7 +914,10 @@ impl App {
 
         // Закрываем модальное окно и обновляем список моделей
         self.model_modal = None;
-        self.status_message = Some(format!("Папка моделей изменена на: {new_path}"));
+        self.status_message = Some(match config_save_result {
+            Ok(()) => Dict::models_dir_changed(lang, &new_path),
+            Err(err) => Dict::config_save_error(lang, &error_detail(&err)),
+        });
         self.request_models_refresh();
     }
 
@@ -818,6 +926,7 @@ impl App {
     /// Пока окно открыто (в том числе в режиме ввода имени модели), все
     /// клавиши, включая `q` и `1`-`4`, направляются в него.
     fn on_models_modal_key(&mut self, key: KeyEvent) {
+        let lang = self.config.language;
         let Some(mut modal) = self.model_modal.take() else {
             return;
         };
@@ -838,7 +947,7 @@ impl App {
                         let model = input.input.trim().to_string();
                         if model.is_empty() {
                             input.error =
-                                Some("Введите имя модели, например qwen3:8b.".to_string());
+                                Some(Dict::model_name_required(lang).to_string());
                         } else {
                             self.model_modal = Some(modal);
                             self.start_model_pull(model);
@@ -889,7 +998,7 @@ impl App {
                         if is_empty {
                             // Пустой путь: оставляем окно открытым, добавляем ошибку.
                             if let ModelsModal::ModelsDir(input) = &mut modal {
-                                input.error = Some("Введите путь к папке моделей.".to_string());
+                                input.error = Some(Dict::models_dir_required(lang).to_string());
                             }
                         } else {
                             // Путь валиден: закрываем окно и применяем.
@@ -944,6 +1053,7 @@ impl App {
 
     /// Обработать сообщение фоновой задачи.
     pub fn handle_message(&mut self, message: AppMessage) {
+        let lang = self.config.language;
         match message {
             AppMessage::GpuUpdated(gpus) => {
                 self.gpus = gpus;
@@ -953,8 +1063,15 @@ impl App {
                 self.gpus.clear();
                 self.gpu_error = Some(err);
             }
-            AppMessage::SystemUpdated(system) => self.system = system,
-            AppMessage::InstancesUpdated(instances) => self.instances = instances,
+            AppMessage::SystemUpdated(mut system) => {
+                let active_ports = self.active_instance_ports();
+                mark_instance_ports(&mut system.ports, &active_ports);
+                self.system = system;
+            }
+            AppMessage::InstancesUpdated(instances) => {
+                self.instances = instances;
+                self.refresh_ports();
+            }
             AppMessage::ModelsUpdated(models) => {
                 self.models = models;
                 self.clamp_model_selection();
@@ -965,14 +1082,14 @@ impl App {
                 self.pull_progress = None;
                 match error {
                     Some(err) => {
-                        let text = format!("Ошибка скачивания {model}: {err}");
+                        let text = Dict::pull_finished_error(lang, &model, &err);
                         self.status_message = Some(text.clone());
                         if let Some(ModelsModal::Pull(input)) = &mut self.model_modal {
                             input.error = Some(text);
                         }
                     }
                     None => {
-                        self.status_message = Some(format!("Модель {model} скачана."));
+                        self.status_message = Some(Dict::pull_finished_ok(lang, &model));
                         if matches!(self.model_modal, Some(ModelsModal::Pull(_))) {
                             self.model_modal = None;
                         }
@@ -992,10 +1109,11 @@ impl App {
             }
             AppMessage::ModelDeleted { model, error } => match error {
                 Some(err) => {
-                    self.status_message = Some(format!("Ошибка удаления {model}: {err}"));
+                    self.status_message =
+                        Some(Dict::delete_finished_error(lang, &model, &err));
                 }
                 None => {
-                    self.status_message = Some(format!("Модель {model} удалена."));
+                    self.status_message = Some(Dict::delete_finished_ok(lang, &model));
                     self.models.retain(|item| item.name != model);
                     self.clamp_model_selection();
                     self.request_models_refresh();
@@ -1009,7 +1127,9 @@ impl App {
                     lines.drain(0..excess);
                 }
             }
-            AppMessage::Error(err) => self.status_message = Some(format!("Ошибка: {err}")),
+            AppMessage::Error(err) => {
+                self.status_message = Some(Dict::error(lang, &err));
+            }
         }
     }
 
@@ -1044,8 +1164,9 @@ impl App {
 
     /// Открыть модальное окно скачивания модели.
     fn open_pull_modal(&mut self) {
+        let lang = self.config.language;
         if self.pull_in_progress {
-            self.status_message = Some("Скачивание модели уже выполняется.".to_string());
+            self.status_message = Some(Dict::pull_already_running(lang).to_string());
             return;
         }
         self.model_modal = Some(ModelsModal::Pull(ModelPullInput::default()));
@@ -1053,6 +1174,7 @@ impl App {
 
     /// Открыть подтверждение удаления выбранной модели.
     fn open_model_delete_confirm(&mut self) {
+        let lang = self.config.language;
         match self.selected_model().map(|model| model.name.clone()) {
             Some(name) => {
                 self.model_modal = Some(ModelsModal::Delete(ModelDeleteConfirm {
@@ -1061,7 +1183,7 @@ impl App {
                 }));
             }
             None => {
-                self.status_message = Some("Нет выбранной модели для удаления.".to_string());
+                self.status_message = Some(Dict::no_model_selected_delete(lang).to_string());
             }
         }
     }
@@ -1071,6 +1193,7 @@ impl App {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let lang = self.config.language;
         let supervisor = self.supervisor.clone();
         let tx = self.tx.clone();
         let manager = self.model_manager.clone();
@@ -1122,7 +1245,10 @@ impl App {
                             return;
                         }
                     }
-                    let _ = tx.send(AppMessage::Error(format!("Список моделей: {err}")));
+                    let _ = tx.send(AppMessage::Error(Dict::models_list_error(
+                        lang,
+                        &error_detail(&err),
+                    )));
                 }
             }
         });
@@ -1130,19 +1256,20 @@ impl App {
 
     /// Запустить фоновое скачивание модели (с временным CPU-инстансом при необходимости).
     fn start_model_pull(&mut self, model: String) {
+        let lang = self.config.language;
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             if let Some(ModelsModal::Pull(input)) = &mut self.model_modal {
-                input.error = Some("Нет async runtime для скачивания модели.".to_string());
+                input.error = Some(Dict::no_async_runtime_pull(lang).to_string());
             }
             return;
         };
         self.pull_in_progress = true;
         self.pull_progress = Some(PullProgress {
             model: model.clone(),
-            status: "подготовка...".to_string(),
+            status: Dict::pull_model_preparing(lang).to_string(),
             ..PullProgress::default()
         });
-        self.status_message = Some(format!("Скачивание модели {model}..."));
+        self.status_message = Some(Dict::pulling_model(lang, &model));
 
         let supervisor = self.supervisor.clone();
         let tx = self.tx.clone();
@@ -1164,18 +1291,20 @@ impl App {
             let _ = forward.await;
             let _ = tx.send(AppMessage::PullFinished {
                 model,
-                error: result.err().map(|err| err.to_string()),
+                error: result.err().map(|err| error_detail(&err)),
             });
         });
     }
 
     /// Запустить фоновое удаление модели через запущенный инстанс.
     fn start_model_delete(&mut self, model: String) {
+        let lang = self.config.language;
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.status_message = Some("Нет async runtime для удаления модели.".to_string());
+            self.status_message =
+                Some(Dict::no_async_runtime_model_delete(lang).to_string());
             return;
         };
-        self.status_message = Some(format!("Удаление модели {model}..."));
+        self.status_message = Some(Dict::deleting_model(lang, &model));
 
         let supervisor = self.supervisor.clone();
         let tx = self.tx.clone();
@@ -1194,9 +1323,9 @@ impl App {
                     manager
                         .delete(&model, &client)
                         .await
-                        .map_err(|err| err.to_string())
+                        .map_err(|err| error_detail(&err))
                 }
-                None => Err("нет запущенного инстанса Ollama".to_string()),
+                None => Err(Dict::no_running_instance(lang).to_string()),
             };
             drop(sup);
             let _ = tx.send(AppMessage::ModelDeleted {
@@ -1280,12 +1409,13 @@ impl App {
 
     /// Запустить фоновое действие над выбранным инстансом.
     fn trigger_selected_monitor_action(&mut self, action: MonitorAction) {
+        let lang = self.config.language;
         let Some(profile) = self.selected_monitor_profile().cloned() else {
-            self.status_message = Some("Нет профилей для управления инстансами.".to_string());
+            self.status_message = Some(Dict::no_profiles_for_instances(lang).to_string());
             return;
         };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.status_message = Some("Нет async runtime для управления инстансами.".to_string());
+            self.status_message = Some(Dict::no_async_runtime_instances(lang).to_string());
             return;
         };
 
@@ -1293,9 +1423,9 @@ impl App {
         let tx = self.tx.clone();
         let profile_name = profile.name.clone();
         let action_label = match action {
-            MonitorAction::Start => "запуск",
-            MonitorAction::Stop => "остановка",
-            MonitorAction::Restart => "перезапуск",
+            MonitorAction::Start => Dict::action_start_noun(lang),
+            MonitorAction::Stop => Dict::action_stop_noun(lang),
+            MonitorAction::Restart => Dict::action_restart_noun(lang),
         };
         self.status_message = Some(format!("{action_label}: {}", profile.name));
 
@@ -1319,9 +1449,11 @@ impl App {
                 Err(err) => {
                     let snapshots = supervisor.lock().await.snapshots();
                     let _ = tx.send(AppMessage::InstancesUpdated(snapshots));
-                    let _ = tx.send(AppMessage::Error(format!(
-                        "{action_label} {}: {err}",
-                        profile.name
+                    let _ = tx.send(AppMessage::Error(Dict::monitor_action_error(
+                        lang,
+                        action_label,
+                        &profile.name,
+                        &error_detail(&err),
                     )));
                 }
             }
@@ -1343,18 +1475,20 @@ impl App {
 
     /// Открыть модальное окно редактирования выбранного профиля.
     fn open_edit_editor(&mut self) {
+        let lang = self.config.language;
         match self.selected_profile().cloned() {
             Some(profile) => {
                 self.profile_modal = Some(ProfileModal::Editor(ProfileEditor::for_edit(&profile)));
             }
             None => {
-                self.status_message = Some("Нет профилей для редактирования.".to_string());
+                self.status_message = Some(Dict::no_profiles_to_edit(lang).to_string());
             }
         }
     }
 
     /// Открыть подтверждение удаления выбранного профиля.
     fn open_delete_confirm(&mut self) {
+        let lang = self.config.language;
         match self.selected_profile().map(|profile| profile.name.clone()) {
             Some(name) => {
                 self.profile_modal = Some(ProfileModal::Delete(ProfileDeleteConfirm {
@@ -1363,7 +1497,7 @@ impl App {
                 }));
             }
             None => {
-                self.status_message = Some("Нет профилей для удаления.".to_string());
+                self.status_message = Some(Dict::no_profiles_to_delete(lang).to_string());
             }
         }
     }
@@ -1399,25 +1533,40 @@ impl App {
 
     /// Сохранить изменения редактора в хранилище и на диск.
     fn apply_editor(&mut self, editor: &ProfileEditor) -> AppResult<()> {
-        let profile = editor.to_profile()?;
+        let lang = self.config.language;
+        let profile = editor.to_profile(lang)?;
         let new_name = profile.name.clone();
+        let old_name = editor.original_name.clone();
+
+        if old_name.as_deref() != Some(new_name.as_str())
+            && self.profiles.get(&new_name).is_some()
+        {
+            return Err(AppError::InvalidProfile(Dict::profile_name_exists(
+                lang, &new_name,
+            )));
+        }
+        if let Some((other_name, _)) = self.profiles.profiles.iter().find(|(name, other)| {
+            Some(name.as_str()) != old_name.as_deref()
+                && name.as_str() != new_name.as_str()
+                && other.port == profile.port
+        }) {
+            return Err(AppError::InvalidProfile(Dict::profile_port_in_use(
+                lang,
+                profile.port,
+                other_name,
+            )));
+        }
 
         // upsert не позволяет изменить существующий профиль, поэтому старую
         // запись временно убираем; при ошибке возвращаем её обратно.
-        let previous = editor
-            .original_name
+        let previous = old_name
             .as_ref()
             .and_then(|name| self.profiles.get(name).cloned().map(|p| (name.clone(), p)));
 
-        if let Some((old_name, old_profile)) = previous {
-            if old_name != new_name && self.profiles.get(&new_name).is_some() {
-                return Err(AppError::InvalidProfile(format!(
-                    "профиль с именем \"{new_name}\" уже существует"
-                )));
-            }
-            self.profiles.remove(&old_name);
+        if let Some((previous_name, old_profile)) = previous {
+            self.profiles.remove(&previous_name);
             if let Err(err) = self.profiles.upsert(profile) {
-                self.profiles.profiles.insert(old_name, old_profile);
+                self.profiles.profiles.insert(previous_name, old_profile);
                 return Err(err);
             }
         } else {
@@ -1433,6 +1582,7 @@ impl App {
         }
         self.clamp_profile_selection();
         self.save_profiles();
+        self.refresh_ports();
         Ok(())
     }
 
@@ -1441,20 +1591,24 @@ impl App {
         self.profiles.remove(name);
         self.clamp_profile_selection();
         self.save_profiles();
+        self.refresh_ports();
     }
 
     /// Записать профили в `config.profiles_file`.
     fn save_profiles(&mut self) {
+        let lang = self.config.language;
         let path = self.config.profiles_file.clone();
         if let Some(parent) = path.parent() {
             if let Err(err) = std::fs::create_dir_all(parent) {
-                self.status_message = Some(format!("Ошибка создания каталога профилей: {err}"));
+                self.status_message = Some(Dict::profiles_dir_error(lang, &err.to_string()));
                 return;
             }
         }
         match self.profiles.save(&path) {
-            Ok(()) => self.status_message = Some("Профили сохранены.".to_string()),
-            Err(err) => self.status_message = Some(format!("Ошибка сохранения профилей: {err}")),
+            Ok(()) => self.status_message = Some(Dict::profiles_saved(lang).to_string()),
+            Err(err) => {
+                self.status_message = Some(Dict::profiles_save_error(lang, &error_detail(&err)));
+            }
         }
     }
 
@@ -1498,7 +1652,8 @@ pub async fn run(
         let snapshots = sup.snapshots();
         drop(sup);
         if let Err(err) = cleanup {
-            app.status_message = Some(format!("Очистка осиротевших процессов: {err}"));
+            let lang = app.config.language;
+            app.status_message = Some(Dict::orphan_cleanup_error(lang, &error_detail(&err)));
         }
         app.instances = snapshots;
     }
@@ -1537,7 +1692,11 @@ pub async fn run(
                     Some(Ok(_)) => {}
                     Some(Err(err)) => {
                         watcher.abort();
-                        return Err(AppError::Terminal(format!("ошибка чтения событий: {err}")));
+                        let lang = app.config.language;
+                        return Err(AppError::Terminal(Dict::terminal_read_error(
+                            lang,
+                            &err.to_string(),
+                        )));
                     }
                     None => break,
                 }
@@ -1553,6 +1712,15 @@ pub async fn run(
 
     watcher.abort();
     Ok(())
+}
+
+/// Пометить занятые порты, принадлежащие активным управляемым инстансам.
+fn mark_instance_ports(ports: &mut [PortStatus], active_ports: &[u16]) {
+    for port in ports {
+        if port.state == PortState::Busy && active_ports.contains(&port.port) {
+            port.state = PortState::BusyByInstance;
+        }
+    }
 }
 
 /// Вычислить новые строки лога относительно ранее отправленного хвоста.
@@ -1787,6 +1955,7 @@ mod tests {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = App::new(temp.config(), tx);
+        app.config_path_override = Some(temp.0.join("config.toml"));
         app.active_tab = Tab::Models;
         let original_dir = app.config.models_dir.clone();
 
@@ -1911,6 +2080,14 @@ mod tests {
         assert_eq!(created.context_length, Some(8192));
         assert_eq!(created.kv_cache_type, Some(KvCacheType::Q8_0));
         assert_eq!(created.flash_attention, Some(true));
+        assert!(
+            app.system
+                .ports
+                .iter()
+                .any(|port| port.port == 11435
+                    && port.profiles == vec!["second".to_string()]),
+            "новый порт профиля должен появиться на вкладке «Система»"
+        );
 
         // Редактирование выбранного профиля с переименованием и сменой порта.
         app.on_key(key(KeyCode::Char('e')));
@@ -1946,6 +2123,111 @@ mod tests {
         let saved = ProfileStore::load(&app.config.profiles_file).unwrap();
         assert!(saved.get("renamed").is_none());
         assert!(saved.get("primary").is_some());
+        assert!(
+            !app.system.ports.iter().any(|port| port.port == 11436),
+            "удалённый порт должен исчезнуть из диагностики"
+        );
+    }
+
+    #[test]
+    fn language_toggle_key_switches_and_saves_config() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut config = temp.config();
+        config.language = Language::En;
+        let config_path = temp.0.join("config.toml");
+        let mut app = App::new(config, tx);
+        app.config_path_override = Some(config_path.clone());
+
+        app.on_key(key(KeyCode::Char('l')));
+        assert_eq!(app.config.language, Language::Ru);
+        let saved: AppConfig =
+            toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(saved.language, Language::Ru);
+
+        app.on_key(key(KeyCode::Char('L')));
+        assert_eq!(app.config.language, Language::En);
+
+        app.on_key(key(KeyCode::Char('д')));
+        assert_eq!(app.config.language, Language::Ru);
+    }
+
+    #[test]
+    fn language_toggle_is_ignored_in_text_input_modals() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut config = temp.config();
+        config.language = Language::En;
+        let mut app = App::new(config, tx);
+        app.config_path_override = Some(temp.0.join("config.toml"));
+        app.active_tab = Tab::Profiles;
+
+        // Редактор профиля — текстовый ввод: `l` попадает в поле.
+        app.on_key(key(KeyCode::Char('n')));
+        app.on_key(key(KeyCode::Char('l')));
+        assert_eq!(app.config.language, Language::En);
+        let Some(ProfileModal::Editor(editor)) = &app.profile_modal else {
+            panic!("редактор должен остаться открытым");
+        };
+        assert!(editor.value(ProfileField::Name).ends_with('l'));
+        app.on_key(key(KeyCode::Esc));
+
+        // Скачивание модели — текстовый ввод.
+        app.active_tab = Tab::Models;
+        app.on_key(key(KeyCode::Char('p')));
+        app.on_key(key(KeyCode::Char('l')));
+        assert_eq!(app.config.language, Language::En);
+        let Some(ModelsModal::Pull(input)) = &app.model_modal else {
+            panic!("окно скачивания должно остаться открытым");
+        };
+        assert_eq!(input.input, "l");
+        app.on_key(key(KeyCode::Esc));
+
+        // Смена папки моделей — текстовый ввод.
+        app.on_key(key(KeyCode::Char('m')));
+        app.on_key(key(KeyCode::Char('l')));
+        assert_eq!(app.config.language, Language::En);
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.model_modal.is_none());
+
+        // Подтверждение удаления не является текстовым вводом: язык переключается.
+        app.handle_message(AppMessage::ModelsUpdated(vec![ModelInfo {
+            name: "alpha:1b".to_string(),
+            size: 0,
+            modified_at: None,
+            digest: None,
+        }]));
+        app.on_key(key(KeyCode::Char('d')));
+        assert!(matches!(app.model_modal, Some(ModelsModal::Delete(_))));
+        app.on_key(key(KeyCode::Char('l')));
+        assert_eq!(app.config.language, Language::Ru);
+        assert!(matches!(app.model_modal, Some(ModelsModal::Delete(_))));
+
+        // В подтверждении удаления `д` — это «да», а не переключатель языка.
+        app.on_key(key(KeyCode::Char('д')));
+        assert_eq!(app.config.language, Language::Ru);
+        assert!(app.model_modal.is_none());
+    }
+
+    #[test]
+    fn mark_instance_ports_distinguishes_managed_and_external() {
+        let mut ports = vec![
+            PortStatus {
+                host: "127.0.0.1".to_string(),
+                port: 11434,
+                profiles: vec!["primary".to_string()],
+                state: PortState::Busy,
+            },
+            PortStatus {
+                host: "127.0.0.1".to_string(),
+                port: 11435,
+                profiles: vec!["second".to_string()],
+                state: PortState::Busy,
+            },
+        ];
+        mark_instance_ports(&mut ports, &[11434]);
+        assert_eq!(ports[0].state, PortState::BusyByInstance);
+        assert_eq!(ports[1].state, PortState::Busy);
     }
 
     #[test]
@@ -1993,7 +2275,10 @@ mod tests {
             panic!("окно должно остаться открытым при конфликте порта");
         };
         let error = editor.error.as_deref().unwrap_or_default();
-        assert!(error.contains("занят"), "неожиданная ошибка: {error}");
+        assert!(
+            error.contains("used") || error.contains("занят"),
+            "неожиданная ошибка: {error}"
+        );
     }
 
     #[test]

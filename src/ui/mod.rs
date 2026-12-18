@@ -18,6 +18,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
+use crate::i18n::Dict;
 use crate::monitor::PortState;
 use crate::ui::widgets::{
     format_bytes, format_mib, format_percent, format_temperature, panel_block, usage_bar, ACCENT,
@@ -46,7 +47,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
         Tab::Monitor => extra_buttons = monitor::draw(frame, body, app),
     }
 
-    let mut command_buttons = widgets::draw_command_bar(frame, chunks[2], app.active_tab, app.config.language);
+    let mut command_buttons = widgets::draw_command_bar(
+        frame,
+        chunks[2],
+        app.active_tab,
+        app.config.language,
+    );
     command_buttons.extend(extra_buttons);
 
     // Модальные окна рисуются последними, поверх вкладок и панели команд.
@@ -76,9 +82,10 @@ fn detail(text: impl Into<String>) -> Line<'static> {
 
 /// Вкладка «Система»: диагностика окружения (GPU, RAM, Ollama, порты, диск).
 fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
+    let lang = app.config.language;
     let mut lines: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
-            "Диагностика окружения.",
+            Dict::system_environment(lang),
             Style::default().fg(MUTED),
         )),
         Line::from(""),
@@ -87,33 +94,33 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     lines.push(section("NVIDIA GPU"));
     if let Some(error) = &app.gpu_error {
         lines.push(Line::from(Span::styled(
-            "  NVML недоступен.",
+            format!("  {}", Dict::nvml_unavailable(lang)),
             Style::default().fg(WARN),
         )));
-        lines.push(detail(format!("Причина: {error}")));
+        lines.push(detail(Dict::reason(lang, error)));
     } else if app.gpus.is_empty() {
-        lines.push(detail("NVIDIA GPU не обнаружены."));
+        lines.push(detail(Dict::no_nvidia_gpu(lang)));
     } else {
         for gpu in &app.gpus {
             let usage = gpu.vram_usage_percent();
             lines.push(Line::from(Span::styled(
-                format!("  GPU {}: {}", gpu.index, gpu.name),
+                format!("  {}", Dict::gpu_info(lang, gpu.index as usize, &gpu.name)),
                 Style::default()
                     .fg(ACCENT)
                     .add_modifier(Modifier::BOLD),
             )));
-            lines.push(detail(format!(
-                "VRAM [{}] {} / {} ({}%)",
-                usage_bar(usage, 20),
-                format_mib(gpu.used_vram_mb),
-                format_mib(gpu.total_vram_mb),
-                usage
+            lines.push(detail(Dict::vram_usage(
+                lang,
+                &usage_bar(usage, 20),
+                &format_mib(gpu.used_vram_mb, lang),
+                &format_mib(gpu.total_vram_mb, lang),
+                usage,
             )));
-            lines.push(detail(format!(
-                "Свободно {} | Загрузка {} | Температура {}",
-                format_mib(gpu.free_vram_mb),
-                format_percent(gpu.utilization_percent),
-                format_temperature(gpu.temperature_c)
+            lines.push(detail(Dict::gpu_free_load_temp(
+                lang,
+                &format_mib(gpu.free_vram_mb, lang),
+                &format_percent(gpu.utilization_percent, lang),
+                &format_temperature(gpu.temperature_c, lang),
             )));
         }
     }
@@ -122,94 +129,112 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     lines.push(section("RAM"));
     if let Some(ram) = &app.system.ram {
         let usage = ram.usage_percent();
-        lines.push(detail(format!(
-            "Всего {} | Свободно {} | Занято {} ({}%)",
-            format_mib(ram.total_mb()),
-            format_mib(ram.available_mb()),
-            format_mib(ram.used_mb()),
-            usage
+        lines.push(detail(Dict::ram_info(
+            lang,
+            &format_mib(ram.total_mb(), lang),
+            &format_mib(ram.available_mb(), lang),
+            &format_mib(ram.used_mb(), lang),
+            usage,
         )));
         lines.push(detail(format!("[{}] {usage}%", usage_bar(usage, 20))));
     } else if let Some(error) = &app.system.ram_error {
         lines.push(Line::from(Span::styled(
-            format!("  Нет данных: {error}"),
+            format!("  {}", Dict::no_data_with_error(lang, error)),
             Style::default().fg(ERROR),
         )));
     } else {
-        lines.push(detail("Нет данных."));
+        lines.push(detail(Dict::no_data(lang)));
     }
     lines.push(Line::from(""));
 
     lines.push(section("Ollama"));
     let ollama = &app.system.ollama;
     match &ollama.binary_path {
-        Some(path) => lines.push(detail(format!("Бинарник: {}", path.display()))),
+        Some(path) => lines.push(detail(Dict::ollama_binary(
+            lang,
+            &path.display().to_string(),
+        ))),
         None => lines.push(Line::from(Span::styled(
-            "  Бинарник: не найден в PATH",
+            format!("  {}", Dict::ollama_binary_not_found(lang)),
             Style::default().fg(WARN),
         ))),
     }
     match &ollama.version {
-        Some(version) => lines.push(detail(format!("Версия: {version}"))),
-        None => lines.push(detail("Версия: не определена")),
+        Some(version) => lines.push(detail(Dict::ollama_version(lang, version))),
+        None => lines.push(detail(Dict::ollama_version_unknown(lang))),
     }
     if let Some(error) = &ollama.error {
         lines.push(Line::from(Span::styled(
-            format!("  Ошибка: {error}"),
+            format!("  {}", Dict::error(lang, error)),
             Style::default().fg(ERROR),
         )));
     }
     lines.push(Line::from(""));
 
-    lines.push(section("Порты"));
+    lines.push(section(Dict::ports(lang)));
     if app.system.ports.is_empty() {
-        lines.push(detail("Нет данных."));
+        lines.push(detail(Dict::no_data(lang)));
     } else {
         for port in &app.system.ports {
             let (state, style) = match &port.state {
                 PortState::Available => (
-                    "свободен".to_string(),
+                    Dict::port_free(lang).to_string(),
                     Style::default().fg(OK),
                 ),
-                PortState::Busy => ("занят".to_string(), Style::default().fg(WARN)),
+                PortState::Busy => (
+                    Dict::port_busy_external(lang).to_string(),
+                    Style::default().fg(WARN),
+                ),
+                PortState::BusyByInstance => (
+                    Dict::port_busy_by_instance(lang).to_string(),
+                    Style::default().fg(ACCENT),
+                ),
                 PortState::Error(err) => (
-                    format!("ошибка: {err}"),
+                    Dict::port_error(lang, err),
                     Style::default().fg(ERROR),
                 ),
             };
+            let profiles = if port.profiles.is_empty() {
+                Dict::default_label(lang).to_string()
+            } else {
+                port.profiles.join(", ")
+            };
             lines.push(Line::from(vec![
-                Span::raw(format!("  {}:{} — ", app.config.default_host, port.port)),
+                Span::raw(format!("  {}:{} [{}] — ", port.host, port.port, profiles)),
                 Span::styled(state, style),
             ]));
         }
     }
     lines.push(Line::from(""));
 
-    lines.push(section("Диск (OLLAMA_MODELS)"));
-    lines.push(detail(format!("Папка: {}", app.config.models_dir.display())));
+    lines.push(section(Dict::disk_models(lang)));
+    lines.push(detail(Dict::models_dir(
+        lang,
+        &app.config.models_dir.display().to_string(),
+    )));
     if let Some(disk) = &app.system.disk {
         let usage = disk.usage_percent();
-        lines.push(detail(format!(
-            "Всего {} | Свободно {} | Занято {} ({}%)",
-            format_bytes(disk.total_bytes),
-            format_bytes(disk.available_bytes),
-            format_bytes(disk.used_bytes),
-            usage
-        )));
-        lines.push(detail(format!(
-            "[{}] {}% · свободно {} из {}",
-            usage_bar(usage, 20),
+        lines.push(detail(Dict::disk_usage(
+            lang,
+            &format_bytes(disk.total_bytes, lang),
+            &format_bytes(disk.available_bytes, lang),
+            &format_bytes(disk.used_bytes, lang),
             usage,
-            format_bytes(disk.available_bytes),
-            format_bytes(disk.total_bytes)
+        )));
+        lines.push(detail(Dict::disk_bar_info(
+            lang,
+            &usage_bar(usage, 20),
+            usage,
+            &format_bytes(disk.available_bytes, lang),
+            &format_bytes(disk.total_bytes, lang),
         )));
     } else if let Some(error) = &app.system.disk_error {
         lines.push(Line::from(Span::styled(
-            format!("  Нет данных: {error}"),
+            format!("  {}", Dict::no_data_with_error(lang, error)),
             Style::default().fg(ERROR),
         )));
     } else {
-        lines.push(detail("Нет данных."));
+        lines.push(detail(Dict::no_data(lang)));
     }
 
     if let Some(message) = &app.status_message {
@@ -220,6 +245,6 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         )));
     }
 
-    let block = panel_block("Система");
+    let block = panel_block(Dict::tab_system(lang));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }

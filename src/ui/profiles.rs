@@ -12,6 +12,7 @@ use ratatui::Frame;
 use crate::app::{
     App, ProfileDeleteConfirm, ProfileEditor, ProfileEditorMode, ProfileField, ProfileModal,
 };
+use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
 use crate::ui::widgets::{
     panel_block, selected_row_style, table_header_style, ERROR, MUTED, WARN,
@@ -31,22 +32,24 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Отрисовать модальное окно вкладки «Профили» поверх остального интерфейса.
 pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
+    let lang = app.config.language;
     match &app.profile_modal {
-        Some(ProfileModal::Editor(editor)) => draw_editor_modal(frame, area, editor),
-        Some(ProfileModal::Delete(confirm)) => draw_delete_modal(frame, area, confirm),
+        Some(ProfileModal::Editor(editor)) => draw_editor_modal(frame, area, editor, lang),
+        Some(ProfileModal::Delete(confirm)) => draw_delete_modal(frame, area, confirm, lang),
         None => {}
     }
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
-    let block = panel_block("Профили: ↑/↓ — выбор, n — новый, e/Enter — изменить, d/Delete — удалить");
+    let lang = app.config.language;
+    let block = panel_block(Dict::profiles_header(lang));
 
     let names = app.profile_names();
     if names.is_empty() {
         let paragraph = Paragraph::new(vec![
-            Line::from("Профили не настроены."),
+            Line::from(Dict::no_profiles(lang)),
             Line::from(Span::styled(
-                "Нажмите n, чтобы создать первый профиль.",
+                Dict::no_profiles_hint(lang),
                 Style::default().fg(MUTED),
             )),
         ])
@@ -81,7 +84,12 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     let header = Row::new(vec![
-        "Имя", "GPU", "Порт", "Контекст", "KV-кэш", "Flash",
+        Dict::table_profile(lang),
+        "GPU",
+        Dict::table_port(lang),
+        Dict::table_context(lang),
+        Dict::table_kv_cache(lang),
+        Dict::table_flash(lang),
     ])
     .style(table_header_style());
 
@@ -92,7 +100,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(5),
             Constraint::Length(6),
             Constraint::Length(10),
-            Constraint::Length(8),
+            Constraint::Length(10),
             Constraint::Length(7),
         ],
     )
@@ -104,12 +112,13 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
-    let block = panel_block("Параметры выбранного профиля");
+    let lang = app.config.language;
+    let block = panel_block(Dict::selected_profile_details(lang));
 
     let Some(profile) = app.selected_profile() else {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "Профиль не выбран.",
+                Dict::no_profile_selected(lang),
                 Style::default().fg(MUTED),
             ))
             .block(block),
@@ -123,10 +132,10 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
         .map(|value| value.as_env_value())
         .unwrap_or("—");
     let mut lines = vec![
-        Line::from(format!(
-            "Имя: {} | GPU (CUDA_VISIBLE_DEVICES): {}",
-            profile.name,
-            gpu_label(profile)
+        Line::from(Dict::profile_name_gpu(
+            lang,
+            &profile.name,
+            &gpu_label(profile),
         )),
         Line::from(format!("OLLAMA_HOST: {}", profile.ollama_host())),
         Line::from(format!("OLLAMA_MODELS: {}", profile.models_dir.display())),
@@ -141,13 +150,13 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
             optional_u32(profile.max_loaded_models),
             profile.keep_alive.as_deref().unwrap_or("—")
         )),
-        Line::from(format!(
-            "Доп. аргументы: {}",
-            if profile.extra_args.is_empty() {
+        Line::from(Dict::profile_extra_args(
+            lang,
+            &if profile.extra_args.is_empty() {
                 "—".to_string()
             } else {
                 profile.extra_args.join(" ")
-            }
+            },
         )),
     ];
     if let Some(message) = &app.status_message {
@@ -160,14 +169,19 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
+fn draw_editor_modal(
+    frame: &mut Frame,
+    area: Rect,
+    editor: &ProfileEditor,
+    lang: Language,
+) {
     let height = (ProfileField::ALL.len() as u16 + 4).min(area.height);
     let rect = centered_rect(area, EDITOR_WIDTH, height);
     frame.render_widget(Clear, rect);
 
     let title = match editor.mode {
-        ProfileEditorMode::Create => " Новый профиль ",
-        ProfileEditorMode::Edit => " Редактирование профиля ",
+        ProfileEditorMode::Create => Dict::new_profile(lang),
+        ProfileEditorMode::Edit => Dict::edit_profile(lang),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -205,7 +219,7 @@ fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
             format!(
                 "{} {}: {}",
                 if focused { "▶" } else { " " },
-                field.label(),
+                field.label(lang),
                 shown
             ),
             style,
@@ -220,20 +234,25 @@ fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
     }
 
     lines.push(Line::from(Span::styled(
-        "Enter — сохранить · Esc — отмена · Tab/↑↓ — поле",
+        Dict::editor_hint(lang),
         Style::default().fg(MUTED),
     )));
 
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ProfileDeleteConfirm) {
+fn draw_delete_modal(
+    frame: &mut Frame,
+    area: Rect,
+    confirm: &ProfileDeleteConfirm,
+    lang: Language,
+) {
     let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Удаление профиля ")
+        .title(Dict::delete_profile_title(lang))
         .border_style(Style::default().fg(ERROR))
         .title_style(
             Style::default()
@@ -243,18 +262,18 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ProfileDeleteConfi
 
     let buttons = Line::from(vec![
         Span::raw("  "),
-        button_span(" Нет ", !confirm.focus_yes),
+        button_span(Dict::button_no(lang), !confirm.focus_yes),
         Span::raw("   "),
-        button_span(" Да ", confirm.focus_yes),
+        button_span(Dict::button_yes(lang), confirm.focus_yes),
     ]);
 
     let lines = vec![
-        Line::from(format!("Удалить профиль \"{}\"?", confirm.name)),
-        Line::from("Файл profiles.toml будет обновлён."),
+        Line::from(Dict::delete_profile_confirm(lang, &confirm.name)),
+        Line::from(Dict::delete_profile_warning(lang)),
         Line::from(""),
         buttons,
         Line::from(Span::styled(
-            "y/Enter — удалить · n/Esc — отмена",
+            Dict::delete_profile_hint(lang),
             Style::default().fg(MUTED),
         )),
     ];
@@ -314,6 +333,10 @@ fn kv_label(profile: &InstanceProfile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AppConfig;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use tokio::sync::mpsc;
 
     #[test]
     fn optional_values_render_context_and_empty_marker() {
@@ -321,5 +344,41 @@ mod tests {
         assert_eq!(optional_u32(None), "—");
         assert_eq!(optional_bool(Some(true)), "true");
         assert_eq!(optional_bool(None), "—");
+    }
+
+    #[test]
+    fn profile_table_headers_fit_both_languages() {
+        for lang in [Language::En, Language::Ru] {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut config = AppConfig::default();
+            config.language = lang;
+            let app = App::new(config, tx);
+            let backend = TestBackend::new(80, 12);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| draw_list(frame, frame.area(), &app))
+                .unwrap();
+            let rendered = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<Vec<_>>()
+                .join("");
+            for header in [
+                Dict::table_profile(lang),
+                "GPU",
+                Dict::table_port(lang),
+                Dict::table_context(lang),
+                Dict::table_kv_cache(lang),
+                Dict::table_flash(lang),
+            ] {
+                assert!(
+                    rendered.contains(header),
+                    "заголовок «{header}» обрезан для {lang:?}: {rendered:?}"
+                );
+            }
+        }
     }
 }

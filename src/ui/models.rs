@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
 use ratatui::Frame;
 
 use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, ModelsModal};
+use crate::i18n::{Dict, Language};
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::ui::widgets::{
     format_bytes, panel_block, selected_row_style, table_header_style, usage_bar, ACCENT, ERROR,
@@ -17,7 +18,7 @@ use crate::ui::widgets::{
 };
 
 /// Ширина модального окна скачивания.
-const PULL_WIDTH: u16 = 66;
+const PULL_WIDTH: u16 = 78;
 /// Ширина модального окна подтверждения удаления.
 const DELETE_WIDTH: u16 = 56;
 
@@ -36,51 +37,55 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Отрисовать модальное окно вкладки «Модели» поверх остального интерфейса.
 pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
+    let lang = app.config.language;
     match &app.model_modal {
-        Some(ModelsModal::Pull(input)) => draw_pull_modal(frame, area, input, app),
-        Some(ModelsModal::Delete(confirm)) => draw_delete_modal(frame, area, confirm),
-        Some(ModelsModal::ModelsDir(input)) => draw_models_dir_modal(frame, area, input),
+        Some(ModelsModal::Pull(input)) => draw_pull_modal(frame, area, input, app, lang),
+        Some(ModelsModal::Delete(confirm)) => draw_delete_modal(frame, area, confirm, lang),
+        Some(ModelsModal::ModelsDir(input)) => draw_models_dir_modal(frame, area, input, lang),
         None => {}
     }
 }
 
 fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
-    let block = panel_block("Диск (OLLAMA_MODELS)");
+    let lang = app.config.language;
+    let block = panel_block(Dict::disk_models(lang));
     let mut lines = vec![Line::from(vec![
-        Span::styled("Папка: ", Style::default().fg(MUTED)),
-        Span::raw(app.config.models_dir.display().to_string()),
-        Span::styled("  [m] — сменить", Style::default().fg(ACCENT)),
+        Span::styled(
+            Dict::models_dir(lang, &app.config.models_dir.display().to_string()),
+            Style::default().fg(MUTED),
+        ),
+        Span::styled(Dict::models_disk_change(lang), Style::default().fg(ACCENT)),
     ])];
 
     if let Some(disk) = &app.system.disk {
         let usage = disk.usage_percent();
         let free_percent = 100u16.saturating_sub(usage);
-        lines.push(Line::from(format!(
-            "Всего {} | Свободно {} ({}%) | Занято {} ({}%)",
-            format_bytes(disk.total_bytes),
-            format_bytes(disk.available_bytes),
+        lines.push(Line::from(Dict::models_disk_summary(
+            lang,
+            &format_bytes(disk.total_bytes, lang),
+            &format_bytes(disk.available_bytes, lang),
             free_percent,
-            format_bytes(disk.used_bytes),
-            usage
+            &format_bytes(disk.used_bytes, lang),
+            usage,
         )));
         lines.push(Line::from(vec![
-            Span::styled("Шкала ", Style::default().fg(MUTED)),
+            Span::styled(Dict::models_disk_scale(lang), Style::default().fg(MUTED)),
+            Span::raw(" "),
             Span::styled(
                 format!("[{}]", usage_bar(usage, 28)),
                 Style::default().fg(usage_color(usage)),
             ),
-            Span::raw(format!(
-                " занято {usage}% · свободно {free_percent}%"
-            )),
+            Span::raw(" "),
+            Span::raw(Dict::models_disk_used_free(lang, usage, free_percent)),
         ]));
     } else if let Some(error) = &app.system.disk_error {
         lines.push(Line::from(Span::styled(
-            format!("Нет данных о диске: {error}"),
+            Dict::models_disk_error(lang, error),
             Style::default().fg(ERROR),
         )));
     } else {
         lines.push(Line::from(Span::styled(
-            "Нет данных о свободном месте.",
+            Dict::models_disk_empty(lang),
             Style::default().fg(MUTED),
         )));
     }
@@ -89,13 +94,14 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
-    let block = panel_block("Модели: ↑/↓ — выбор, p — скачать, d/Delete — удалить, r — обновить");
+    let lang = app.config.language;
+    let block = panel_block(Dict::models_header(lang));
 
     if app.models.is_empty() {
         let lines = vec![
-            Line::from("Установленные модели не найдены."),
+            Line::from(Dict::no_models(lang)),
             Line::from(Span::styled(
-                "Нажмите p, чтобы скачать модель, или r — обновить список.",
+                Dict::no_models_hint(lang),
                 Style::default().fg(MUTED),
             )),
         ];
@@ -107,10 +113,15 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         .models
         .iter()
         .enumerate()
-        .map(|(index, model)| model_row(model, index == app.model_selected))
+        .map(|(index, model)| model_row(model, index == app.model_selected, lang))
         .collect();
 
-    let header = Row::new(vec!["Имя", "Размер", "Изменена"]).style(table_header_style());
+    let header = Row::new(vec![
+        Dict::table_profile(lang),
+        Dict::table_size(lang),
+        Dict::table_modified(lang),
+    ])
+    .style(table_header_style());
     let table = Table::new(
         rows,
         [
@@ -125,7 +136,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(table, area);
 }
 
-fn model_row(model: &ModelInfo, selected: bool) -> Row<'static> {
+fn model_row(model: &ModelInfo, selected: bool, lang: Language) -> Row<'static> {
     let style = if selected {
         selected_row_style()
     } else {
@@ -133,18 +144,19 @@ fn model_row(model: &ModelInfo, selected: bool) -> Row<'static> {
     };
     Row::new(vec![
         Cell::from(model.name.clone()),
-        Cell::from(format_model_size(model.size)),
+        Cell::from(format_model_size(model.size, lang)),
         Cell::from(format_modified(model.modified_at.as_deref())),
     ])
     .style(style)
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let lang = app.config.language;
     let line = if app.pull_in_progress {
         match &app.pull_progress {
-            Some(progress) => progress_line(progress, 18),
+            Some(progress) => progress_line(progress, 18, lang),
             None => Line::from(Span::styled(
-                "Скачивание модели...",
+                Dict::pull_model_progress(lang),
                 Style::default().fg(WARN),
             )),
         }
@@ -154,23 +166,29 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(WARN),
         ))
     } else if let Some(model) = app.selected_model() {
-        Line::from(vec![
-            Span::styled("Выбрано: ", Style::default().fg(MUTED)),
-            Span::raw(model.name.clone()),
-        ])
+        Line::from(Span::styled(
+            Dict::selected_model(lang, &model.name),
+            Style::default().fg(MUTED),
+        ))
     } else {
         Line::from("")
     };
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn draw_pull_modal(frame: &mut Frame, area: Rect, input: &ModelPullInput, app: &App) {
+fn draw_pull_modal(
+    frame: &mut Frame,
+    area: Rect,
+    input: &ModelPullInput,
+    app: &App,
+    lang: Language,
+) {
     let rect = centered_rect(area, PULL_WIDTH, 9.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Скачивание модели ")
+        .title(Dict::pull_model_title(lang))
         .border_style(Style::default().fg(WARN))
         .title_style(
             Style::default()
@@ -187,7 +205,7 @@ fn draw_pull_modal(frame: &mut Frame, area: Rect, input: &ModelPullInput, app: &
             .add_modifier(Modifier::BOLD)
     };
     let mut lines = vec![
-        Line::from("Введите имя модели (например, qwen3:8b):"),
+        Line::from(Dict::pull_model_prompt(lang)),
         Line::from(Span::styled(
             format!(" ▶ {}{cursor}", input.input),
             input_style,
@@ -197,14 +215,14 @@ fn draw_pull_modal(frame: &mut Frame, area: Rect, input: &ModelPullInput, app: &
 
     if app.pull_in_progress {
         match &app.pull_progress {
-            Some(progress) => lines.push(progress_line(progress, 30)),
+            Some(progress) => lines.push(progress_line(progress, 30, lang)),
             None => lines.push(Line::from(Span::styled(
-                "Подготовка...",
+                Dict::pull_model_preparing(lang),
                 Style::default().fg(WARN),
             ))),
         }
         lines.push(Line::from(Span::styled(
-            "Идёт скачивание; Esc — скрыть окно (загрузка продолжится).",
+            Dict::pull_model_in_progress(lang),
             Style::default().fg(MUTED),
         )));
     } else {
@@ -215,12 +233,12 @@ fn draw_pull_modal(frame: &mut Frame, area: Rect, input: &ModelPullInput, app: &
             )));
         } else {
             lines.push(Line::from(Span::styled(
-                "При отсутствии запущенных инстансов будет поднят временный CPU-инстанс.",
+                Dict::pull_model_info(lang),
                 Style::default().fg(MUTED),
             )));
         }
         lines.push(Line::from(Span::styled(
-            "Enter — скачать · Esc — отмена",
+            Dict::pull_model_hint(lang),
             Style::default().fg(MUTED),
         )));
     }
@@ -228,13 +246,18 @@ fn draw_pull_modal(frame: &mut Frame, area: Rect, input: &ModelPullInput, app: &
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ModelDeleteConfirm) {
+fn draw_delete_modal(
+    frame: &mut Frame,
+    area: Rect,
+    confirm: &ModelDeleteConfirm,
+    lang: Language,
+) {
     let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Удаление модели ")
+        .title(Dict::delete_model_title(lang))
         .border_style(Style::default().fg(ERROR))
         .title_style(
             Style::default()
@@ -244,18 +267,18 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ModelDeleteConfirm
 
     let buttons = Line::from(vec![
         Span::raw("  "),
-        button_span(" Нет ", !confirm.focus_yes),
+        button_span(Dict::button_no(lang), !confirm.focus_yes),
         Span::raw("   "),
-        button_span(" Да ", confirm.focus_yes),
+        button_span(Dict::button_yes(lang), confirm.focus_yes),
     ]);
 
     let lines = vec![
-        Line::from(format!("Удалить модель \"{}\"?", confirm.name)),
-        Line::from("Модель будет удалена из OLLAMA_MODELS."),
+        Line::from(Dict::delete_model_confirm(lang, &confirm.name)),
+        Line::from(Dict::delete_model_warning(lang)),
         Line::from(""),
         buttons,
         Line::from(Span::styled(
-            "y/Enter — удалить · n/Esc — отмена",
+            Dict::delete_model_hint(lang),
             Style::default().fg(MUTED),
         )),
     ];
@@ -263,13 +286,18 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ModelDeleteConfirm
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-fn draw_models_dir_modal(frame: &mut Frame, area: Rect, input: &ModelsDirInput) {
+fn draw_models_dir_modal(
+    frame: &mut Frame,
+    area: Rect,
+    input: &ModelsDirInput,
+    lang: Language,
+) {
     let rect = centered_rect(area, 66, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Сменить папку моделей ")
+        .title(Dict::models_dir_title(lang))
         .border_style(Style::default().fg(WARN))
         .title_style(
             Style::default()
@@ -283,7 +311,7 @@ fn draw_models_dir_modal(frame: &mut Frame, area: Rect, input: &ModelsDirInput) 
         .add_modifier(Modifier::BOLD);
 
     let mut lines = vec![
-        Line::from("Введите путь к общей папке моделей:"),
+        Line::from(Dict::models_dir_prompt(lang)),
         Line::from(Span::styled(
             format!(" ▶ {}{cursor}", input.input),
             input_style,
@@ -298,7 +326,7 @@ fn draw_models_dir_modal(frame: &mut Frame, area: Rect, input: &ModelsDirInput) 
         )));
     } else {
         lines.push(Line::from(Span::styled(
-            "Enter — применить · Esc — отмена",
+            Dict::models_dir_hint(lang),
             Style::default().fg(MUTED),
         )));
     }
@@ -318,38 +346,30 @@ fn button_span(label: &'static str, focused: bool) -> Span<'static> {
     Span::styled(label, style)
 }
 
-fn progress_line(progress: &PullProgress, bar_width: usize) -> Line<'static> {
+fn progress_line(progress: &PullProgress, bar_width: usize, lang: Language) -> Line<'static> {
     let percent = progress.percent();
     let status = if progress.status.trim().is_empty() {
-        "ожидание..."
+        Dict::downloading_waiting(lang)
     } else {
         progress.status.as_str()
     };
-    let mut spans = vec![
-        Span::styled(
-            "Скачивание ",
-            Style::default()
-                .fg(WARN)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(progress.model.clone()),
-        Span::raw(format!(": {status} [")),
-        Span::styled(
-            usage_bar(percent, bar_width),
-            Style::default().fg(ACCENT),
-        ),
-        Span::raw(format!("] {percent}%")),
-    ];
+    let bar = usage_bar(percent, bar_width);
+    let mut text = Dict::downloading(lang, &progress.model, status, &bar, percent);
     if let (Some(done), Some(total)) = (progress.completed, progress.total) {
         if total > 0 {
-            spans.push(Span::raw(format!(
+            text.push_str(&format!(
                 " {} / {}",
-                format_bytes(done),
-                format_bytes(total)
-            )));
+                format_bytes(done, lang),
+                format_bytes(total, lang)
+            ));
         }
     }
-    Line::from(spans)
+    Line::from(Span::styled(
+        text,
+        Style::default()
+            .fg(WARN)
+            .add_modifier(Modifier::BOLD),
+    ))
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -363,11 +383,11 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-fn format_model_size(bytes: u64) -> String {
+fn format_model_size(bytes: u64, lang: Language) -> String {
     if bytes == 0 {
         "—".to_string()
     } else {
-        format_bytes(bytes)
+        format_bytes(bytes, lang)
     }
 }
 
@@ -401,11 +421,61 @@ fn usage_color(percent: u16) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AppConfig;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn model_table_headers_fit_both_languages() {
+        for lang in [Language::En, Language::Ru] {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut config = AppConfig::default();
+            config.language = lang;
+            let mut app = App::new(config, tx);
+            app.models.push(ModelInfo {
+                name: "qwen3:8b".to_string(),
+                size: 2 * 1024 * 1024 * 1024,
+                modified_at: Some("2026-12-18T10:00:00Z".to_string()),
+                digest: None,
+            });
+            let backend = TestBackend::new(80, 12);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| draw_list(frame, frame.area(), &app))
+                .unwrap();
+            let rendered = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<Vec<_>>()
+                .join("");
+            for header in [
+                Dict::table_profile(lang),
+                Dict::table_size(lang),
+                Dict::table_modified(lang),
+            ] {
+                assert!(
+                    rendered.contains(header),
+                    "заголовок «{header}» обрезан для {lang:?}: {rendered:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn model_size_and_date_are_formatted() {
-        assert_eq!(format_model_size(0), "—");
-        assert_eq!(format_model_size(2 * 1024 * 1024 * 1024), "2.0 ГиБ");
+        assert_eq!(format_model_size(0, Language::En), "—");
+        assert_eq!(
+            format_model_size(2 * 1024 * 1024 * 1024, Language::En),
+            "2.0 GiB"
+        );
+        assert_eq!(
+            format_model_size(2 * 1024 * 1024 * 1024, Language::Ru),
+            "2.0 ГиБ"
+        );
         assert_eq!(format_modified(None), "—");
         assert_eq!(
             format_modified(Some("2026-12-18T10:00:00Z")),

@@ -11,6 +11,16 @@ pub enum Language {
     Ru,
 }
 
+impl Language {
+    /// Переключить язык интерфейса.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::Ru,
+            Self::Ru => Self::En,
+        }
+    }
+}
+
 /// Centralized UI strings dictionary.
 pub struct Dict;
 
@@ -49,6 +59,20 @@ impl Dict {
         match lang {
             Language::En => "Environment diagnostics.",
             Language::Ru => "Диагностика окружения.",
+        }
+    }
+
+    pub fn reason(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Reason: {}", error),
+            Language::Ru => format!("Причина: {}", error),
+        }
+    }
+
+    pub fn error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Error: {}", error),
+            Language::Ru => format!("Ошибка: {}", error),
         }
     }
 
@@ -163,6 +187,27 @@ impl Dict {
         }
     }
 
+    pub fn port_busy_by_instance(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "busy by instance",
+            Language::Ru => "занят инстансом",
+        }
+    }
+
+    pub fn port_busy_external(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "busy by external process",
+            Language::Ru => "занят сторонним процессом",
+        }
+    }
+
+    pub fn default_label(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "default",
+            Language::Ru => "по умолчанию",
+        }
+    }
+
     pub fn port_error(lang: Language, error: &str) -> String {
         match lang {
             Language::En => format!("error: {}", error),
@@ -248,6 +293,13 @@ impl Dict {
         match lang {
             Language::En => "KV-Cache",
             Language::Ru => "KV-кэш",
+        }
+    }
+
+    pub fn table_flash(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Flash",
+            Language::Ru => "Flash",
         }
     }
 
@@ -576,6 +628,33 @@ impl Dict {
         }
     }
 
+    pub fn models_disk_summary(
+        lang: Language,
+        total: &str,
+        free: &str,
+        free_percent: u16,
+        used: &str,
+        usage: u16,
+    ) -> String {
+        match lang {
+            Language::En => format!(
+                "Total {} | Free {} ({}%) | Used {} ({}%)",
+                total, free, free_percent, used, usage
+            ),
+            Language::Ru => format!(
+                "Всего {} | Свободно {} ({}%) | Занято {} ({}%)",
+                total, free, free_percent, used, usage
+            ),
+        }
+    }
+
+    pub fn models_disk_used_free(lang: Language, used: u16, free: u16) -> String {
+        match lang {
+            Language::En => format!("used {}% · free {}%", used, free),
+            Language::Ru => format!("занято {}% · свободно {}%", used, free),
+        }
+    }
+
     pub fn models_disk_scale(lang: Language) -> &'static str {
         match lang {
             Language::En => "Scale",
@@ -648,6 +727,41 @@ impl Dict {
         match lang {
             Language::En => "Resources (GPU / RAM)",
             Language::Ru => "Ресурсы (GPU / RAM)",
+        }
+    }
+
+    pub fn status_stopped(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "stopped",
+            Language::Ru => "остановлен",
+        }
+    }
+
+    pub fn status_starting(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "starting",
+            Language::Ru => "запускается",
+        }
+    }
+
+    pub fn status_running(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "running",
+            Language::Ru => "работает",
+        }
+    }
+
+    pub fn status_stopping(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "stopping",
+            Language::Ru => "останавливается",
+        }
+    }
+
+    pub fn status_error(lang: Language, message: &str) -> String {
+        match lang {
+            Language::En => format!("error: {}", message),
+            Language::Ru => format!("ошибка: {}", message),
         }
     }
 
@@ -754,6 +868,322 @@ impl Dict {
         match lang {
             Language::En => " q Quit ",
             Language::Ru => " q Выход ",
+        }
+    }
+
+    // ─── Statuses, errors and validation ─────────────────────────────────────
+    pub fn profiles_load_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to load profiles: {}", error),
+            Language::Ru => format!("Ошибка загрузки профилей: {}", error),
+        }
+    }
+
+    pub fn default_profile_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Default profile error: {}", error),
+            Language::Ru => format!("Ошибка профиля по умолчанию: {}", error),
+        }
+    }
+
+    pub fn profile_name_empty(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "profile name cannot be empty",
+            Language::Ru => "имя профиля не может быть пустым",
+        }
+    }
+
+    pub fn profile_port_range(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "port must be in range 1..=65535",
+            Language::Ru => "порт должен быть в диапазоне 1..=65535",
+        }
+    }
+
+    pub fn profile_host_empty(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "host cannot be empty",
+            Language::Ru => "хост не может быть пустым",
+        }
+    }
+
+    pub fn profile_port_not_number(lang: Language, raw: &str) -> String {
+        match lang {
+            Language::En => {
+                format!("port must be a number 1..=65535, got \"{}\"", raw)
+            }
+            Language::Ru => {
+                format!("порт должен быть числом 1..=65535, получено \"{}\"", raw)
+            }
+        }
+    }
+
+    pub fn profiles_dir_empty(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "models directory cannot be empty",
+            Language::Ru => "папка моделей не может быть пустой",
+        }
+    }
+
+    pub fn expected_uint(lang: Language, label: &str, raw: &str) -> String {
+        match lang {
+            Language::En => format!(
+                "{}: expected a non-negative integer, got \"{}\"",
+                label, raw
+            ),
+            Language::Ru => format!(
+                "{}: ожидается целое неотрицательное число, получено \"{}\"",
+                label, raw
+            ),
+        }
+    }
+
+    pub fn expected_bool(lang: Language, label: &str, raw: &str) -> String {
+        match lang {
+            Language::En => format!("{}: expected true/false, got \"{}\"", label, raw),
+            Language::Ru => format!("{}: ожидается true/false, получено \"{}\"", label, raw),
+        }
+    }
+
+    pub fn invalid_kv_cache(lang: Language, raw: &str) -> String {
+        match lang {
+            Language::En => format!(
+                "KV-cache: allowed values are f16, q8_0 or q4_0, got \"{}\"",
+                raw
+            ),
+            Language::Ru => format!(
+                "KV-кэш: допустимо f16, q8_0 или q4_0, получено \"{}\"",
+                raw
+            ),
+        }
+    }
+
+    pub fn profile_name_exists(lang: Language, name: &str) -> String {
+        match lang {
+            Language::En => format!("profile named \"{}\" already exists", name),
+            Language::Ru => format!("профиль с именем \"{}\" уже существует", name),
+        }
+    }
+
+    pub fn profile_port_in_use(lang: Language, port: u16, name: &str) -> String {
+        match lang {
+            Language::En => format!("port {} is already used by profile \"{}\"", port, name),
+            Language::Ru => format!("порт {} уже занят профилем \"{}\"", port, name),
+        }
+    }
+
+    pub fn profiles_dir_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to create profiles directory: {}", error),
+            Language::Ru => format!("Ошибка создания каталога профилей: {}", error),
+        }
+    }
+
+    pub fn profiles_saved(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Profiles saved.",
+            Language::Ru => "Профили сохранены.",
+        }
+    }
+
+    pub fn profiles_save_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to save profiles: {}", error),
+            Language::Ru => format!("Ошибка сохранения профилей: {}", error),
+        }
+    }
+
+    pub fn models_dir_required(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Enter the models directory path.",
+            Language::Ru => "Введите путь к папке моделей.",
+        }
+    }
+
+    pub fn create_dir_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to create directory: {}", error),
+            Language::Ru => format!("Не удалось создать директорию: {}", error),
+        }
+    }
+
+    pub fn config_save_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to save configuration: {}", error),
+            Language::Ru => format!("Ошибка сохранения конфигурации: {}", error),
+        }
+    }
+
+    pub fn models_dir_changed(lang: Language, path: &str) -> String {
+        match lang {
+            Language::En => format!("Models directory changed to: {}", path),
+            Language::Ru => format!("Папка моделей изменена на: {}", path),
+        }
+    }
+
+    pub fn model_name_required(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Enter a model name, e.g. qwen3:8b.",
+            Language::Ru => "Введите имя модели, например qwen3:8b.",
+        }
+    }
+
+    pub fn pull_already_running(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Model download is already in progress.",
+            Language::Ru => "Скачивание модели уже выполняется.",
+        }
+    }
+
+    pub fn no_model_selected_delete(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No model selected for deletion.",
+            Language::Ru => "Нет выбранной модели для удаления.",
+        }
+    }
+
+    pub fn models_list_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Models list: {}", error),
+            Language::Ru => format!("Список моделей: {}", error),
+        }
+    }
+
+    pub fn no_async_runtime_pull(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No async runtime available to download the model.",
+            Language::Ru => "Нет async runtime для скачивания модели.",
+        }
+    }
+
+    pub fn no_async_runtime_model_delete(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No async runtime available to delete the model.",
+            Language::Ru => "Нет async runtime для удаления модели.",
+        }
+    }
+
+    pub fn no_async_runtime_instances(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No async runtime available to manage instances.",
+            Language::Ru => "Нет async runtime для управления инстансами.",
+        }
+    }
+
+    pub fn pulling_model(lang: Language, model: &str) -> String {
+        match lang {
+            Language::En => format!("Downloading model {}...", model),
+            Language::Ru => format!("Скачивание модели {}...", model),
+        }
+    }
+
+    pub fn deleting_model(lang: Language, model: &str) -> String {
+        match lang {
+            Language::En => format!("Deleting model {}...", model),
+            Language::Ru => format!("Удаление модели {}...", model),
+        }
+    }
+
+    pub fn pull_finished_error(lang: Language, model: &str, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to download {}: {}", model, error),
+            Language::Ru => format!("Ошибка скачивания {}: {}", model, error),
+        }
+    }
+
+    pub fn pull_finished_ok(lang: Language, model: &str) -> String {
+        match lang {
+            Language::En => format!("Model {} downloaded.", model),
+            Language::Ru => format!("Модель {} скачана.", model),
+        }
+    }
+
+    pub fn delete_finished_error(lang: Language, model: &str, error: &str) -> String {
+        match lang {
+            Language::En => format!("Failed to delete {}: {}", model, error),
+            Language::Ru => format!("Ошибка удаления {}: {}", model, error),
+        }
+    }
+
+    pub fn delete_finished_ok(lang: Language, model: &str) -> String {
+        match lang {
+            Language::En => format!("Model {} deleted.", model),
+            Language::Ru => format!("Модель {} удалена.", model),
+        }
+    }
+
+    pub fn no_running_instance(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "no running Ollama instance",
+            Language::Ru => "нет запущенного инстанса Ollama",
+        }
+    }
+
+    pub fn no_profiles_for_instances(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No profiles available to manage instances.",
+            Language::Ru => "Нет профилей для управления инстансами.",
+        }
+    }
+
+    pub fn no_profiles_to_edit(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No profiles available to edit.",
+            Language::Ru => "Нет профилей для редактирования.",
+        }
+    }
+
+    pub fn no_profiles_to_delete(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "No profiles available to delete.",
+            Language::Ru => "Нет профилей для удаления.",
+        }
+    }
+
+    pub fn action_start_noun(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "start",
+            Language::Ru => "запуск",
+        }
+    }
+
+    pub fn action_stop_noun(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "stop",
+            Language::Ru => "остановка",
+        }
+    }
+
+    pub fn action_restart_noun(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "restart",
+            Language::Ru => "перезапуск",
+        }
+    }
+
+    pub fn monitor_action_error(
+        lang: Language,
+        action: &str,
+        profile: &str,
+        error: &str,
+    ) -> String {
+        match lang {
+            Language::En => format!("{} {}: {}", action, profile, error),
+            Language::Ru => format!("{} {}: {}", action, profile, error),
+        }
+    }
+
+    pub fn orphan_cleanup_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("Orphan process cleanup: {}", error),
+            Language::Ru => format!("Очистка осиротевших процессов: {}", error),
+        }
+    }
+
+    pub fn terminal_read_error(lang: Language, error: &str) -> String {
+        match lang {
+            Language::En => format!("error reading events: {}", error),
+            Language::Ru => format!("ошибка чтения событий: {}", error),
         }
     }
 

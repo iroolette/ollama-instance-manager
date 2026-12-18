@@ -12,6 +12,7 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::gpu::GpuInfo;
+use crate::i18n::{Dict, Language};
 use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
 use crate::ui::widgets::{
@@ -25,6 +26,7 @@ use crate::ui::CommandButton;
 /// Возвращает кликабельные области кнопок действий (Запустить/Остановить/
 /// Перезапустить) для добавления в [`crate::ui::UiLayout`].
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Vec<(CommandButton, Rect)> {
+    let lang = app.config.language;
     let gpu_lines = if app.gpu_error.is_some() || app.gpus.is_empty() {
         1u16
     } else {
@@ -45,9 +47,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Vec<(CommandButton, Rec
         &app.gpus,
         app.gpu_error.as_deref(),
         app.system.ram.as_ref(),
+        lang,
     );
     draw_instances(frame, chunks[1], app);
-    let buttons = draw_actions(frame, chunks[2]);
+    let buttons = draw_actions(frame, chunks[2], lang);
     draw_logs(frame, chunks[3], app);
     buttons
 }
@@ -58,26 +61,27 @@ fn draw_resources(
     gpus: &[GpuInfo],
     gpu_error: Option<&str>,
     ram: Option<&RamInfo>,
+    lang: Language,
 ) {
     let mut lines: Vec<Line> = Vec::new();
 
     if let Some(error) = gpu_error {
-        lines.push(Line::from(format!("GPU: NVML недоступен — {error}")));
+        lines.push(Line::from(Dict::gpu_nvml_error(lang, error)));
     } else if gpus.is_empty() {
-        lines.push(Line::from("GPU: не обнаружены"));
+        lines.push(Line::from(Dict::gpu_not_detected(lang)));
     } else {
         for gpu in gpus {
             let usage = gpu.vram_usage_percent();
-            lines.push(Line::from(format!(
-                "GPU{} {} [{}] {}% {} / {} | загрузка {} | {}",
-                gpu.index,
-                gpu.name,
-                usage_bar(usage, 14),
+            lines.push(Line::from(Dict::gpu_monitor_line(
+                lang,
+                gpu.index as usize,
+                &gpu.name,
+                &usage_bar(usage, 14),
                 usage,
-                format_mib(gpu.used_vram_mb),
-                format_mib(gpu.total_vram_mb),
-                format_percent(gpu.utilization_percent),
-                format_temperature(gpu.temperature_c),
+                &format_mib(gpu.used_vram_mb, lang),
+                &format_mib(gpu.total_vram_mb, lang),
+                &format_percent(gpu.utilization_percent, lang),
+                &format_temperature(gpu.temperature_c, lang),
             )));
         }
     }
@@ -85,35 +89,36 @@ fn draw_resources(
     match ram {
         Some(ram) => {
             let usage = ram.usage_percent();
-            lines.push(Line::from(format!(
-                "RAM [{}] {}% | {} / {} | свободно {}",
-                usage_bar(usage, 14),
+            lines.push(Line::from(Dict::ram_monitor_line(
+                lang,
+                &usage_bar(usage, 14),
                 usage,
-                format_mib(ram.used_mb()),
-                format_mib(ram.total_mb()),
-                format_mib(ram.available_mb()),
+                &format_mib(ram.used_mb(), lang),
+                &format_mib(ram.total_mb(), lang),
+                &format_mib(ram.available_mb(), lang),
             )));
         }
-        None => lines.push(Line::from("RAM: нет данных")),
+        None => lines.push(Line::from(Dict::ram_no_data(lang))),
     }
 
-    let block = panel_block("Ресурсы (GPU / RAM)");
+    let block = panel_block(Dict::resources_panel(lang));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
+    let lang = app.config.language;
     let header = Row::new(vec![
-        Cell::from("Профиль"),
-        Cell::from("Статус"),
+        Cell::from(Dict::table_profile_col(lang)),
+        Cell::from(Dict::table_status(lang)),
         Cell::from("PID"),
-        Cell::from("Загруженные модели (VRAM)"),
+        Cell::from(Dict::table_loaded_models(lang)),
     ])
     .style(table_header_style());
 
     let names = app.profile_names();
     let rows: Vec<Row> = if names.is_empty() {
         vec![Row::new(vec![
-            Cell::from("Профили не настроены"),
+            Cell::from(Dict::no_profiles(lang)),
             Cell::from(""),
             Cell::from(""),
             Cell::from(""),
@@ -132,9 +137,12 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
                 let snapshot: Option<&InstanceSnapshot> = app.instance_snapshot(name);
 
                 let status_text = match snapshot.map(|snap| &snap.status) {
-                    Some(ServerStatus::Error(message)) => format!("error: {message}"),
-                    Some(status) => status.label().to_string(),
-                    None => ServerStatus::Stopped.label().to_string(),
+                    Some(ServerStatus::Error(message)) => Dict::status_error(lang, message),
+                    Some(ServerStatus::Stopped) => Dict::status_stopped(lang).to_string(),
+                    Some(ServerStatus::Starting) => Dict::status_starting(lang).to_string(),
+                    Some(ServerStatus::Running) => Dict::status_running(lang).to_string(),
+                    Some(ServerStatus::Stopping) => Dict::status_stopping(lang).to_string(),
+                    None => Dict::status_stopped(lang).to_string(),
                 };
                 let status_style = match snapshot.map(|snap| &snap.status) {
                     Some(ServerStatus::Running) => Style::default().fg(OK),
@@ -162,7 +170,7 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
                             format!(
                                 "{} [{}]",
                                 model.name,
-                                format_mib(model.size_vram / (1024 * 1024))
+                                format_mib(model.size_vram / (1024 * 1024), lang)
                             )
                         })
                         .collect::<Vec<_>>()
@@ -182,33 +190,40 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let widths = [
-        Constraint::Min(16),
-        Constraint::Length(18),
-        Constraint::Length(8),
         Constraint::Min(12),
+        Constraint::Length(16),
+        Constraint::Length(8),
+        Constraint::Min(25),
     ];
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(panel_block("Инстансы (↑/↓ — выбор)"));
+        .block(panel_block(Dict::instances_panel(lang)));
     frame.render_widget(table, area);
 }
 
-fn draw_actions(frame: &mut Frame, area: Rect) -> Vec<(CommandButton, Rect)> {
-    let block = panel_block(
-        "Действия: s — запустить, o — остановить, r — перезапустить, PgUp/PgDn — логи",
-    );
+fn draw_actions(frame: &mut Frame, area: Rect, lang: Language) -> Vec<(CommandButton, Rect)> {
+    let block = panel_block(Dict::actions_panel(lang));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let chunks = Layout::horizontal([Constraint::Ratio(1, 3); 3])
-        .spacing(1)
-        .split(inner);
     let buttons = [
-        (CommandButton::MonitorStart, " s Запустить ", OK),
-        (CommandButton::MonitorStop, " o Остановить ", ERROR),
-        (CommandButton::MonitorRestart, " r Перезапустить ", WARN),
+        (CommandButton::MonitorStart, Dict::action_start(lang), OK),
+        (CommandButton::MonitorStop, Dict::action_stop(lang), ERROR),
+        (
+            CommandButton::MonitorRestart,
+            Dict::action_restart(lang),
+            WARN,
+        ),
     ];
+    let constraints: Vec<Constraint> = buttons
+        .iter()
+        .map(|(_, label, _)| {
+            let cells = label.chars().count().min(u16::MAX as usize) as u16;
+            Constraint::Fill(cells.max(1))
+        })
+        .collect();
+    let chunks = Layout::horizontal(constraints).spacing(1).split(inner);
 
     let mut rects = Vec::with_capacity(buttons.len());
     for (index, (command, label, color)) in buttons.into_iter().enumerate() {
@@ -227,6 +242,7 @@ fn draw_actions(frame: &mut Frame, area: Rect) -> Vec<(CommandButton, Rect)> {
 }
 
 fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
+    let lang = app.config.language;
     let selected_name = app.selected_monitor_profile().map(|profile| profile.name.clone());
     let all_lines: Vec<&str> = selected_name
         .as_deref()
@@ -247,19 +263,104 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
     if lines.is_empty() {
         if selected_name.is_some() {
-            lines.push("Логи инстанса пока пусты.".to_string());
+            lines.push(Dict::logs_empty(lang).to_string());
         } else {
-            lines.push("Профиль не выбран.".to_string());
+            lines.push(Dict::logs_no_profile(lang).to_string());
         }
     }
 
     let title = match selected_name {
-        Some(name) => {
-            format!(" Логи: {name} (прокрутка {scroll}, PgUp/PgDn) ")
-        }
-        None => " Логи (профиль не выбран) ".to_string(),
+        Some(name) => Dict::logs_title(lang, &name, scroll),
+        None => Dict::logs_title_no_profile(lang).to_string(),
     };
     let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
     let block = panel_block(title);
     frame.render_widget(Paragraph::new(text).block(block), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn instances_table_headers_fit_both_languages() {
+        use crate::config::AppConfig;
+        use tokio::sync::mpsc;
+
+        for lang in [Language::En, Language::Ru] {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut config = AppConfig::default();
+            config.language = lang;
+            let app = App::new(config, tx);
+            let backend = TestBackend::new(80, 12);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| draw_instances(frame, frame.area(), &app))
+                .unwrap();
+            let rendered = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<Vec<_>>()
+                .join("");
+            for header in [
+                Dict::table_profile_col(lang),
+                Dict::table_status(lang),
+                "PID",
+                Dict::table_loaded_models(lang),
+            ] {
+                assert!(
+                    rendered.contains(header),
+                    "заголовок «{header}» обрезан для {lang:?}: {rendered:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn action_buttons_fit_both_languages() {
+        for lang in [Language::En, Language::Ru] {
+            let backend = TestBackend::new(80, 3);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut buttons = Vec::new();
+            terminal
+                .draw(|frame| {
+                    buttons = draw_actions(frame, frame.area(), lang);
+                })
+                .unwrap();
+            let rendered = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<Vec<_>>()
+                .join("");
+            for (command, rect) in &buttons {
+                let label = match command {
+                    CommandButton::MonitorStart => Dict::action_start(lang),
+                    CommandButton::MonitorStop => Dict::action_stop(lang),
+                    CommandButton::MonitorRestart => Dict::action_restart(lang),
+                    _ => unreachable!("только кнопки действий"),
+                };
+                assert!(
+                    rendered.contains(label.trim()),
+                    "кнопка «{}» обрезана для {lang:?}: {rendered:?}",
+                    label.trim()
+                );
+                let cells = label.chars().count() as u16;
+                assert!(
+                    rect.width >= cells,
+                    "ширина {} меньше подписи «{}» ({} ячеек)",
+                    rect.width,
+                    label.trim(),
+                    cells
+                );
+            }
+        }
+    }
 }

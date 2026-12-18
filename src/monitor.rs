@@ -4,6 +4,7 @@
 //! `/proc/meminfo`, поиск `ollama` в `PATH` и разбор `ollama --version`,
 //! проверка доступности TCP-портов.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::net::TcpListener;
@@ -19,6 +20,7 @@ use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::gpu;
 use crate::models::{DiskSpace, ModelManager};
+use crate::profiles::ProfileStore;
 
 /// Стандартный порт Ollama для диагностики на вкладке «Система».
 pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
@@ -71,8 +73,10 @@ impl RamInfo {
 pub enum PortState {
     /// Порт свободен (bind прошёл успешно).
     Available,
-    /// Порт занят другим процессом.
+    /// Порт занят (владелец не определён).
     Busy,
+    /// Порт занят управляемым инстансом.
+    BusyByInstance,
     /// Не удалось выполнить проверку (например, некорректный хост).
     Error(String),
 }
@@ -80,8 +84,12 @@ pub enum PortState {
 /// Результат проверки одного порта.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortStatus {
+    /// Хост, на котором проверялся порт.
+    pub host: String,
     /// Номер порта.
     pub port: u16,
+    /// Имена профилей, использующих этот порт (пусто для порта по умолчанию).
+    pub profiles: Vec<String>,
     /// Состояние порта.
     pub state: PortState,
 }
@@ -276,7 +284,12 @@ pub fn check_port(host: &str, port: u16) -> PortStatus {
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => PortState::Busy,
         Err(err) => PortState::Error(err.to_string()),
     };
-    PortStatus { port, state }
+    PortStatus {
+        host: host.to_string(),
+        port,
+        profiles: Vec::new(),
+        state,
+    }
 }
 
 /// Проверить список портов на хосте.
@@ -284,11 +297,42 @@ pub fn check_ports(host: &str, ports: &[u16]) -> Vec<PortStatus> {
     ports.iter().map(|port| check_port(host, *port)).collect()
 }
 
+/// Собрать все уникальные порты из профилей (или 11434, если профилей нет).
+pub fn collect_ports(config: &AppConfig, profiles: &ProfileStore) -> Vec<PortStatus> {
+    let mut grouped: BTreeMap<u16, (String, Vec<String>)> = BTreeMap::new();
+    for profile in profiles.profiles.values() {
+        let host = if profile.host.trim().is_empty() {
+            config.default_host.clone()
+        } else {
+            profile.host.clone()
+        };
+        let entry = grouped
+            .entry(profile.port)
+            .or_insert_with(|| (host, Vec::new()));
+        entry.1.push(profile.name.clone());
+    }
+    if grouped.is_empty() {
+        grouped.insert(
+            DEFAULT_OLLAMA_PORT,
+            (config.default_host.clone(), Vec::new()),
+        );
+    }
+    grouped
+        .into_iter()
+        .map(|(port, (host, names))| {
+            let mut status = check_port(&host, port);
+            status.profiles = names;
+            status
+        })
+        .collect()
+}
+
 /// Собрать системные метрики (RAM, порты, диск) с уже определённым статусом Ollama.
 pub fn collect_system_info(config: &AppConfig, ollama: OllamaStatus) -> SystemInfo {
+    let profiles = ProfileStore::load(&config.profiles_file).unwrap_or_default();
     let mut info = SystemInfo {
         ollama,
-        ports: check_ports(&config.default_host, &[DEFAULT_OLLAMA_PORT]),
+        ports: collect_ports(config, &profiles),
         ..SystemInfo::default()
     };
 
@@ -486,6 +530,32 @@ MemAvailable: broken
         assert_eq!(ports.len(), 2);
         assert_eq!(ports[0].port, 0);
         assert_eq!(ports[1].port, 0);
+        assert_eq!(ports[0].host, "127.0.0.1");
+        assert!(ports[0].profiles.is_empty());
+    }
+
+    #[test]
+    fn collect_ports_uses_profiles_and_default_fallback() {
+        let config = AppConfig::default();
+        let empty = ProfileStore::default();
+        let fallback = collect_ports(&config, &empty);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].port, DEFAULT_OLLAMA_PORT);
+        assert!(fallback[0].profiles.is_empty());
+
+        let mut store = ProfileStore::default();
+        let mut a = crate::profiles::InstanceProfile::new("alpha", 11434, PathBuf::from("/models"));
+        a.host = "127.0.0.1".to_string();
+        let mut b = crate::profiles::InstanceProfile::new("beta", 11435, PathBuf::from("/models"));
+        b.host = "127.0.0.1".to_string();
+        store.profiles.insert(a.name.clone(), a);
+        store.profiles.insert(b.name.clone(), b);
+        let ports = collect_ports(&config, &store);
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0].port, 11434);
+        assert_eq!(ports[0].profiles, vec!["alpha".to_string()]);
+        assert_eq!(ports[1].port, 11435);
+        assert_eq!(ports[1].profiles, vec!["beta".to_string()]);
     }
 
     #[tokio::test]
