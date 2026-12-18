@@ -15,7 +15,7 @@ use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::gpu::GpuInfo;
 use crate::i18n::{Dict, Language};
-use crate::models::ModelManager;
+use crate::models::{inspect_models_dir, ModelManager, ModelsDirSource, ModelsDirStatus};
 use crate::monitor::{self, PortState, PortStatus, SystemInfo};
 use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
 use crate::profiles::{InstanceProfile, KvCacheType, ProfileStore};
@@ -391,6 +391,20 @@ pub struct ModelsDirInput {
     pub input: String,
     /// Ошибка ввода.
     pub error: Option<String>,
+    /// Актуальный статус папки для индикатора в модальном окне.
+    pub status: ModelsDirStatus,
+}
+
+impl ModelsDirInput {
+    /// Пересчитать статус папки по текущему тексту поля.
+    fn refresh_status(&mut self) {
+        let trimmed = self.input.trim();
+        self.status = if trimmed.is_empty() {
+            ModelsDirStatus::Unchecked
+        } else {
+            inspect_models_dir(std::path::Path::new(trimmed))
+        };
+    }
 }
 
 /// Открытое модальное окно вкладки «Модели».
@@ -633,6 +647,26 @@ impl App {
         self.models.get(self.model_selected)
     }
 
+    /// Активный (запущенный) профиль, чьи параметры используются для моделей.
+    pub fn active_models_profile(&self) -> Option<&InstanceProfile> {
+        self.instances
+            .iter()
+            .find(|snapshot| snapshot.status.is_active())
+            .and_then(|snapshot| self.profiles.get(&snapshot.profile_name))
+            .filter(|profile| !profile.models_dir.as_os_str().is_empty())
+    }
+
+    /// Эффективный путь к папке моделей и источник, откуда он взят.
+    pub fn models_dir_view(&self) -> (PathBuf, ModelsDirSource) {
+        match self.active_models_profile() {
+            Some(profile) => (
+                profile.models_dir.clone(),
+                ModelsDirSource::ActiveProfile(profile.name.clone()),
+            ),
+            None => (self.config.models_dir.clone(), ModelsDirSource::Config),
+        }
+    }
+
     /// Обновить координаты кликабельных областей после отрисовки.
     pub fn update_layout(&mut self, layout: UiLayout) {
         self.layout = layout;
@@ -840,10 +874,13 @@ impl App {
     /// Открыть модальное окно ввода пути к папке моделей.
     fn open_models_dir_modal(&mut self) {
         let current = self.config.models_dir.display().to_string();
-        self.model_modal = Some(ModelsModal::ModelsDir(ModelsDirInput {
+        let mut input = ModelsDirInput {
             input: current,
             error: None,
-        }));
+            status: ModelsDirStatus::Unchecked,
+        };
+        input.refresh_status();
+        self.model_modal = Some(ModelsModal::ModelsDir(input));
     }
 
     /// Обработать клавишу в модальном окне ввода пути к папке моделей.
@@ -873,12 +910,14 @@ impl App {
                 if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
                     input.input.pop();
                     input.error = None;
+                    input.refresh_status();
                 }
             }
             KeyCode::Char(ch) => {
                 if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
                     input.input.push(ch);
                     input.error = None;
+                    input.refresh_status();
                 }
             }
             _ => {}
@@ -889,6 +928,7 @@ impl App {
     fn apply_models_dir_change(&mut self, new_path: String) {
         let lang = self.config.language;
         let new_dir = PathBuf::from(&new_path);
+        let old_dir = self.config.models_dir.clone();
 
         // Создаём директорию, если её нет
         if let Err(err) = std::fs::create_dir_all(&new_dir) {
@@ -906,11 +946,18 @@ impl App {
         // Обновляем менеджер моделей
         self.model_manager = ModelManager::new(new_dir.clone());
 
-        // Обновляем профили, если они есть
+        // Синхронизируем только профили, у которых OLLAMA_MODELS совпадал со
+        // старым путём или был пустым: профили с собственным путём не трогаем.
+        let mut profiles_changed = false;
         for profile in self.profiles.profiles.values_mut() {
-            profile.models_dir = new_dir.clone();
+            if profile.models_dir == old_dir || profile.models_dir.as_os_str().is_empty() {
+                profile.models_dir = new_dir.clone();
+                profiles_changed = true;
+            }
         }
-        self.save_profiles();
+        if profiles_changed {
+            self.save_profiles();
+        }
 
         // Закрываем модальное окно и обновляем список моделей
         self.model_modal = None;
@@ -989,44 +1036,40 @@ impl App {
                 _ => {}
             },
             ModelsModal::ModelsDir(_) => {
-                let mut should_close = false;
+                let mut apply_path: Option<String> = None;
                 match key.code {
-                    KeyCode::Esc => should_close = true,
+                    KeyCode::Esc => return,
                     KeyCode::Enter => {
-                        // Проверяем, не пустой ли путь перед обработкой.
-                        let is_empty = matches!(&modal, ModelsModal::ModelsDir(input) if input.input.trim().is_empty());
-                        if is_empty {
-                            // Пустой путь: оставляем окно открытым, добавляем ошибку.
-                            if let ModelsModal::ModelsDir(input) = &mut modal {
+                        if let ModelsModal::ModelsDir(input) = &mut modal {
+                            let path = input.input.trim().to_string();
+                            if path.is_empty() {
                                 input.error = Some(Dict::models_dir_required(lang).to_string());
+                            } else {
+                                apply_path = Some(path);
                             }
-                        } else {
-                            // Путь валиден: закрываем окно и применяем.
-                            should_close = true;
                         }
                     }
                     KeyCode::Backspace => {
                         if let ModelsModal::ModelsDir(input) = &mut modal {
                             input.input.pop();
                             input.error = None;
+                            input.refresh_status();
                         }
                     }
                     KeyCode::Char(ch) => {
                         if let ModelsModal::ModelsDir(input) = &mut modal {
                             input.input.push(ch);
                             input.error = None;
+                            input.refresh_status();
                         }
                     }
                     _ => {}
                 }
-                if should_close {
-                    // Для Enter с непустым путем нужно применить изменение.
-                    if key.code == KeyCode::Enter {
-                        if let ModelsModal::ModelsDir(input) = &modal {
-                            let path = input.input.trim().to_string();
-                            self.apply_models_dir_change(path);
-                        }
-                    }
+                if let Some(path) = apply_path {
+                    // Возвращаем модальное окно, чтобы apply смог записать
+                    // ошибку создания каталога, и применяем изменение.
+                    self.model_modal = Some(modal);
+                    self.apply_models_dir_change(path);
                     return;
                 }
                 // Оставляем окно открытым.
@@ -1959,6 +2002,18 @@ mod tests {
         app.config_path_override = Some(temp.0.join("config.toml"));
         app.active_tab = Tab::Models;
         let original_dir = app.config.models_dir.clone();
+        let custom_dir = temp.0.join("custom-models");
+        let mut custom_profile =
+            InstanceProfile::new("custom", 11435, custom_dir.clone());
+        custom_profile.host = "127.0.0.1".to_string();
+        app.profiles
+            .profiles
+            .insert("custom".to_string(), custom_profile);
+        let mut empty_profile = InstanceProfile::new("empty", 11436, PathBuf::new());
+        empty_profile.host = "127.0.0.1".to_string();
+        app.profiles
+            .profiles
+            .insert("empty".to_string(), empty_profile);
 
         // Хоткей m открывает модальное окно ввода пути.
         app.on_key(key(KeyCode::Char('m')));
@@ -1989,12 +2044,19 @@ mod tests {
         assert!(app.model_modal.is_none());
         assert_eq!(app.config.models_dir, new_dir);
         assert_eq!(app.model_manager.models_dir(), new_dir);
-        // Профили обновлены.
-        assert!(
-            app.profiles
-                .profiles
-                .values()
-                .all(|profile| profile.models_dir == new_dir)
+        // Путь сохранён в config.toml.
+        let saved_config: AppConfig =
+            toml::from_str(&fs::read_to_string(temp.0.join("config.toml")).unwrap()).unwrap();
+        assert_eq!(saved_config.models_dir, new_dir);
+        // Профили со старым или пустым путём синхронизированы, собственный путь сохранён.
+        assert_eq!(
+            app.profiles.get("primary").unwrap().models_dir,
+            new_dir
+        );
+        assert_eq!(app.profiles.get("empty").unwrap().models_dir, new_dir);
+        assert_eq!(
+            app.profiles.get("custom").unwrap().models_dir,
+            custom_dir
         );
     }
 

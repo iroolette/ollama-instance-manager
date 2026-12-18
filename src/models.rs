@@ -12,6 +12,84 @@ use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
 use crate::profiles::InstanceProfile;
 use crate::supervisor::Supervisor;
 
+/// Статус введённой папки моделей для модального окна и индикатора в UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ModelsDirStatus {
+    /// Путь ещё не введён/не проверялся.
+    #[default]
+    Unchecked,
+    /// В `<path>/manifests` найдены модели.
+    HasModels {
+        /// Количество найденных моделей.
+        count: usize,
+    },
+    /// Папка отсутствует или пуста — будет создана как новое пустое хранилище.
+    Empty,
+}
+
+impl ModelsDirStatus {
+    /// Количество найденных моделей (если папка валидна и не пуста).
+    pub fn model_count(&self) -> Option<usize> {
+        match self {
+            Self::HasModels { count } => Some(*count),
+            _ => None,
+        }
+    }
+}
+
+/// Источник пути `OLLAMA_MODELS`, отображаемого на вкладке «Модели».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelsDirSource {
+    /// Путь из общего конфига приложения.
+    Config,
+    /// Путь из активного (запущенного) профиля.
+    ActiveProfile(String),
+}
+
+/// Проверить папку моделей для отображения статуса в реальном времени.
+///
+/// Если `<path>/manifests` существует и содержит манифесты моделей, возвращает
+/// [`ModelsDirStatus::HasModels`] с количеством; иначе — [`ModelsDirStatus::Empty`].
+pub fn inspect_models_dir(path: &Path) -> ModelsDirStatus {
+    if path.as_os_str().is_empty() {
+        return ModelsDirStatus::Unchecked;
+    }
+    let count = ModelManager::new(path.to_path_buf())
+        .list_installed_offline()
+        .map(|models| models.len())
+        .unwrap_or(0);
+    if count > 0 {
+        ModelsDirStatus::HasModels { count }
+    } else {
+        ModelsDirStatus::Empty
+    }
+}
+
+/// Есть ли права на запись в папку моделей (или ближайший существующий предок).
+pub fn is_models_dir_writable(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let target = if path.exists() {
+        path
+    } else {
+        existing_ancestor(path)
+    };
+    if !target.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        nix::unistd::access(target, nix::unistd::AccessFlags::W_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(target)
+            .map(|meta| !meta.permissions().readonly())
+            .unwrap_or(false)
+    }
+}
+
 /// Информация о дисковом пространстве папки моделей.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiskSpace {
@@ -459,5 +537,48 @@ mod tests {
         let models = manager.list_installed_offline().unwrap();
         
         assert_eq!(models.len(), 0);
+    }
+
+    #[test]
+    fn inspect_models_dir_reports_model_count() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        let manifests_dir = models_dir.join("manifests");
+        let model_dir = manifests_dir
+            .join("registry.ollama.ai")
+            .join("library")
+            .join("llama3")
+            .join("8b");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("8b"), br#"{"config":{}}"#).unwrap();
+
+        let status = inspect_models_dir(&models_dir);
+        assert_eq!(status, ModelsDirStatus::HasModels { count: 1 });
+        assert_eq!(status.model_count(), Some(1));
+    }
+
+    #[test]
+    fn inspect_models_dir_marks_missing_or_empty_dir_as_empty() {
+        let temp = TempDir::new();
+        let missing = temp.0.join("missing");
+        assert_eq!(inspect_models_dir(&missing), ModelsDirStatus::Empty);
+
+        let empty = temp.0.join("empty");
+        std::fs::create_dir_all(empty.join("manifests")).unwrap();
+        assert_eq!(inspect_models_dir(&empty), ModelsDirStatus::Empty);
+
+        assert_eq!(inspect_models_dir(Path::new("")), ModelsDirStatus::Unchecked);
+    }
+
+    #[test]
+    fn is_models_dir_writable_checks_directory_or_ancestor() {
+        let temp = TempDir::new();
+        assert!(is_models_dir_writable(&temp.0));
+        assert!(is_models_dir_writable(&temp.0.join("new-models")));
+
+        let file = temp.0.join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!is_models_dir_writable(&file));
+        assert!(!is_models_dir_writable(Path::new("")));
     }
 }

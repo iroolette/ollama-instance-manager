@@ -1,5 +1,6 @@
 //! Пути, TOML-конфигурация и настройки приложения.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -7,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
 use crate::i18n::Language;
-use crate::profiles::ProfileStore;
 
 /// Настройки приложения `ollama-instance-manager`.
 ///
@@ -46,8 +46,14 @@ impl Default for AppConfig {
             .map(|d| d.data_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".ollama-instance-manager/data"));
 
+        let models_dir = resolve_models_dir(
+            std::env::var_os("OLLAMA_MODELS").as_deref(),
+            home_dir().as_deref(),
+            data_dir.join("models"),
+        );
+
         Self {
-            models_dir: data_dir.join("models"),
+            models_dir,
             state_dir: data_dir.join("run"),
             profiles_file: config_dir.join("profiles.toml"),
             log_file: config_dir.join("ollama-instance-manager.log"),
@@ -68,6 +74,9 @@ impl AppConfig {
     }
 
     /// Загрузить конфигурацию; при отсутствии файла вернуть `Default` с автоопределением языка.
+    ///
+    /// Папка моделей по умолчанию берётся из `OLLAMA_MODELS`, иначе
+    /// `~/.ollama/models` (без сканирования системных каталогов).
     pub fn load() -> AppResult<Self> {
         let path = Self::config_file_path();
         if !path.exists() {
@@ -78,54 +87,6 @@ impl AppConfig {
         let contents = std::fs::read_to_string(&path)?;
         let config: Self = toml::from_str(&contents)?;
         Ok(config)
-    }
-
-    /// Автоопределить папку моделей на первом старте.
-    ///
-    /// Приоритет: путь из первого профиля (если существует), `~/.ollama/models`,
-    /// `/var/lib/ollama/.ollama/models`, затем fallback на `data_dir/models`.
-    /// Если найдена существующая папка моделей (или в ней есть файлы), обновляет
-    /// `self.models_dir` и сохраняет конфигурацию.
-    pub fn auto_detect_models_dir(&mut self) -> AppResult<()> {
-        let candidates = self.models_dir_candidates();
-        for candidate in candidates {
-            if candidate.is_dir() {
-                if self.models_dir != candidate {
-                    self.models_dir = candidate.clone();
-                    tracing::info!(path = ?candidate, "auto-detected models_dir");
-                    self.save()?;
-                }
-                return Ok(());
-            }
-        }
-        // Fallback: используем путь по умолчанию, но сохраняем, если его нет
-        if !self.models_dir.exists() {
-            self.save()?;
-        }
-        Ok(())
-    }
-
-    /// Кандидаты на папку моделей в порядке приоритета.
-    fn models_dir_candidates(&self) -> Vec<PathBuf> {
-        let mut candidates = Vec::new();
-
-        // 1. Путь из первого профиля
-        if let Ok(store) = ProfileStore::load(&self.profiles_file) {
-            if let Some(first) = store.profiles.values().next() {
-                candidates.push(first.models_dir.clone());
-            }
-        }
-
-        // 2. Стандартные пути
-        if let Some(home) = directories::BaseDirs::new() {
-            candidates.push(home.home_dir().join(".ollama").join("models"));
-        }
-        candidates.push(PathBuf::from("/var/lib/ollama/.ollama/models"));
-
-        // 3. Fallback: data_dir/models
-        candidates.push(self.models_dir.clone());
-
-        candidates
     }
 
     /// Сохранить конфигурацию в TOML.
@@ -173,6 +134,33 @@ fn default_project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "ollama-instance-manager", "ollama-instance-manager")
 }
 
+/// Домашний каталог пользователя через `directories`.
+fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// Предсказуемо выбрать папку моделей по умолчанию.
+///
+/// Приоритет: непустая переменная `OLLAMA_MODELS`, затем `~/.ollama/models`,
+/// затем переданный fallback (если домашний каталог недоступен).
+fn resolve_models_dir(
+    env_value: Option<&OsStr>,
+    home: Option<&Path>,
+    fallback: PathBuf,
+) -> PathBuf {
+    if let Some(raw) = env_value {
+        let value = raw.to_string_lossy();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    match home {
+        Some(home) => home.join(".ollama").join("models"),
+        None => fallback,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,9 +195,54 @@ mod tests {
     }
 
     #[test]
-    fn default_config_has_models_dir() {
+    fn default_config_uses_env_or_home_for_models_dir() {
         let config = AppConfig::default();
-        assert!(config.models_dir.ends_with("models"));
+        if let Some(raw) = std::env::var_os("OLLAMA_MODELS") {
+            let value = raw.to_string_lossy();
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                assert_eq!(config.models_dir, PathBuf::from(trimmed));
+                return;
+            }
+        }
+        if let Some(home) = home_dir() {
+            assert_eq!(config.models_dir, home.join(".ollama").join("models"));
+        } else {
+            assert!(config.models_dir.ends_with("models"));
+        }
+    }
+
+    #[test]
+    fn resolve_models_dir_prefers_env_value() {
+        let resolved = resolve_models_dir(
+            Some(OsStr::new("/custom/models")),
+            Some(Path::new("/home/tester")),
+            PathBuf::from("/fallback/models"),
+        );
+        assert_eq!(resolved, PathBuf::from("/custom/models"));
+    }
+
+    #[test]
+    fn resolve_models_dir_falls_back_to_home_ollama() {
+        let resolved = resolve_models_dir(
+            None,
+            Some(Path::new("/home/tester")),
+            PathBuf::from("/fallback/models"),
+        );
+        assert_eq!(
+            resolved,
+            PathBuf::from("/home/tester/.ollama/models")
+        );
+    }
+
+    #[test]
+    fn resolve_models_dir_ignores_empty_env_and_uses_fallback_without_home() {
+        let resolved = resolve_models_dir(
+            Some(OsStr::new("   ")),
+            None,
+            PathBuf::from("/fallback/models"),
+        );
+        assert_eq!(resolved, PathBuf::from("/fallback/models"));
     }
 
     #[test]
@@ -242,23 +275,4 @@ mod tests {
         assert_eq!(loaded.language, Language::Ru);
     }
 
-    #[test]
-    fn models_dir_candidates_includes_standard_paths() {
-        let temp = TempDir::new();
-        let config = AppConfig {
-            models_dir: temp.0.join("models"),
-            state_dir: temp.0.join("run"),
-            profiles_file: temp.0.join("profiles.toml"),
-            log_file: temp.0.join("app.log"),
-            refresh_interval_ms: 1000,
-            ollama_binary: "ollama".to_string(),
-            default_host: "127.0.0.1".to_string(),
-            language: Language::En,
-        };
-
-        let candidates = config.models_dir_candidates();
-        assert!(!candidates.is_empty());
-        // Fallback должен быть последним
-        assert_eq!(candidates.last().unwrap(), &config.models_dir);
-    }
 }

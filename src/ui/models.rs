@@ -11,10 +11,12 @@ use ratatui::Frame;
 
 use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, ModelsModal};
 use crate::i18n::{Dict, Language};
+use crate::models::{is_models_dir_writable, ModelsDirSource, ModelsDirStatus};
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::ui::widgets::{
-    format_bytes, modal_block, panel_block, selected_row_style, styled_usage_line,
-    table_header_style, usage_bar, usage_bar_spans, ACCENT, ERROR, MUTED, TEXT, WARN,
+    format_bytes, key_badge_span, modal_block, panel_block, selected_row_style,
+    styled_usage_line, table_header_style, usage_bar, usage_bar_spans, ACCENT, ERROR, MUTED, OK,
+    TEXT, WARN,
 };
 
 /// Ширина модального окна скачивания.
@@ -49,11 +51,27 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
     let lang = app.config.language;
     let block = panel_block(Dict::disk_models(lang));
+    let (models_dir, source) = app.models_dir_view();
+    let source_label = match &source {
+        ModelsDirSource::Config => Dict::models_dir_source_config(lang).to_string(),
+        ModelsDirSource::ActiveProfile(name) => Dict::models_dir_source_profile(lang, name),
+    };
+    let writable = is_models_dir_writable(&models_dir);
+    let writable_label = if writable {
+        Dict::models_dir_writable(lang)
+    } else {
+        Dict::models_dir_not_writable(lang)
+    };
+    let writable_color = if writable { OK } else { ERROR };
     let mut lines = vec![Line::from(vec![
         Span::styled(
-            Dict::models_dir(lang, &app.config.models_dir.display().to_string()),
+            Dict::models_dir(lang, &models_dir.display().to_string()),
             Style::default().fg(TEXT),
         ),
+        Span::raw(" "),
+        key_badge_span(&source_label, ACCENT),
+        Span::raw(" "),
+        key_badge_span(writable_label, writable_color),
         Span::styled(
             Dict::models_disk_change(lang),
             Style::default()
@@ -312,7 +330,7 @@ fn draw_models_dir_modal(
     input: &ModelsDirInput,
     lang: Language,
 ) {
-    let rect = centered_rect(area, 72, 8.min(area.height));
+    let rect = centered_rect(area, 78, 9.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = modal_block(Dict::models_dir_title(lang), ACCENT);
@@ -337,11 +355,26 @@ fn draw_models_dir_modal(
             Style::default().fg(ERROR),
         )));
     } else {
-        lines.push(Line::from(Span::styled(
-            Dict::models_dir_hint(lang),
-            Style::default().fg(MUTED),
-        )));
+        let status_line = match &input.status {
+            ModelsDirStatus::HasModels { count } => Line::from(Span::styled(
+                Dict::models_dir_status_found(lang, *count),
+                Style::default().fg(OK).add_modifier(Modifier::BOLD),
+            )),
+            ModelsDirStatus::Empty => Line::from(Span::styled(
+                Dict::models_dir_status_empty(lang),
+                Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            )),
+            ModelsDirStatus::Unchecked => Line::from(Span::styled(
+                Dict::models_dir_status_unchecked(lang),
+                Style::default().fg(MUTED),
+            )),
+        };
+        lines.push(status_line);
     }
+    lines.push(Line::from(Span::styled(
+        Dict::models_dir_hint(lang),
+        Style::default().fg(MUTED),
+    )));
 
     frame.render_widget(
         Paragraph::new(lines)

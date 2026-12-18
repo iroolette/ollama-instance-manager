@@ -614,6 +614,59 @@ impl Dict {
         }
     }
 
+    pub fn models_dir_status_found(lang: Language, count: usize) -> String {
+        match lang {
+            Language::En => format!("✓ Models found in manifests: {}", count),
+            Language::Ru => format!("✓ Найдено моделей в manifests: {}", count),
+        }
+    }
+
+    pub fn models_dir_status_empty(lang: Language) -> &'static str {
+        match lang {
+            Language::En => {
+                "⚠ Directory does not exist or is empty — it will be created as new empty storage."
+            }
+            Language::Ru => {
+                "⚠ Папка не существует или пуста — будет создана как новое пустое хранилище."
+            }
+        }
+    }
+
+    pub fn models_dir_status_unchecked(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "Enter a path to check.",
+            Language::Ru => "Введите путь для проверки.",
+        }
+    }
+
+    pub fn models_dir_source_config(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "config",
+            Language::Ru => "конфиг",
+        }
+    }
+
+    pub fn models_dir_source_profile(lang: Language, name: &str) -> String {
+        match lang {
+            Language::En => format!("profile: {}", name),
+            Language::Ru => format!("профиль: {}", name),
+        }
+    }
+
+    pub fn models_dir_writable(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "writable",
+            Language::Ru => "запись есть",
+        }
+    }
+
+    pub fn models_dir_not_writable(lang: Language) -> &'static str {
+        match lang {
+            Language::En => "no write access",
+            Language::Ru => "нет прав на запись",
+        }
+    }
+
     pub fn selected_model(lang: Language, name: &str) -> String {
         match lang {
             Language::En => format!("Selected: {}", name),

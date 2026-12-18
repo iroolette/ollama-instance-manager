@@ -102,8 +102,7 @@ async fn run(terminal: &mut TuiTerminal, config: AppConfig) -> AppResult<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let mut config = AppConfig::load()?;
-    config.auto_detect_models_dir()?;
+    let config = AppConfig::load()?;
     config.ensure_dirs()?;
     init_logging(&config.log_file)?;
     install_panic_hook();
