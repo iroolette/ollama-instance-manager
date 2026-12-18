@@ -162,7 +162,7 @@ impl OllamaClient {
     pub async fn delete(&self, model: &str) -> AppResult<()> {
         let url = format!("{}/api/delete", self.base_url);
         let payload = serde_json::json!({ "model": model });
-        let resp = self.http.post(&url).json(&payload).send().await?;
+        let resp = self.http.delete(&url).json(&payload).send().await?;
         if !resp.status().is_success() {
             return Err(AppError::Http(resp.error_for_status().unwrap_err()));
         }
@@ -378,7 +378,7 @@ mod tests {
     async fn delete_model() {
         let mut server = Server::new_async().await;
         server
-            .mock("POST", "/api/delete")
+            .mock("DELETE", "/api/delete")
             .with_status(200)
             .with_body("{}")
             .create();
