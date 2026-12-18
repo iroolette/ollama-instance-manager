@@ -363,6 +363,15 @@ pub struct ModelDeleteConfirm {
     pub focus_yes: bool,
 }
 
+/// Состояние модального окна ввода пути к папке моделей.
+#[derive(Debug, Clone, Default)]
+pub struct ModelsDirInput {
+    /// Введённый путь.
+    pub input: String,
+    /// Ошибка ввода.
+    pub error: Option<String>,
+}
+
 /// Открытое модальное окно вкладки «Модели».
 #[derive(Debug, Clone)]
 pub enum ModelsModal {
@@ -370,6 +379,8 @@ pub enum ModelsModal {
     Pull(ModelPullInput),
     /// Подтверждение удаления модели.
     Delete(ModelDeleteConfirm),
+    /// Ввод пути к папке моделей.
+    ModelsDir(ModelsDirInput),
 }
 
 fn optional_u32(value: Option<u32>) -> String {
@@ -643,6 +654,9 @@ impl App {
             KeyCode::Char('r') | KeyCode::Char('к') if self.active_tab == Tab::Models => {
                 self.request_models_refresh();
             }
+            KeyCode::Char('m') | KeyCode::Char('ь') if self.active_tab == Tab::Models => {
+                self.open_models_dir_modal();
+            }
             KeyCode::Up if self.active_tab == Tab::Monitor => self.select_previous_monitor(),
             KeyCode::Down if self.active_tab == Tab::Monitor => self.select_next_monitor(),
             KeyCode::PageUp if self.active_tab == Tab::Monitor => self.scroll_monitor_logs(10),
@@ -706,6 +720,73 @@ impl App {
         }
 
         self.profile_modal = Some(modal);
+    }
+
+    /// Открыть модальное окно ввода пути к папке моделей.
+    fn open_models_dir_modal(&mut self) {
+        let current = self.config.models_dir.display().to_string();
+        self.model_modal = Some(ModelsModal::ModelsDir(ModelsDirInput {
+            input: current,
+            error: None,
+        }));
+    }
+
+    /// Обработать клавишу в модальном окне ввода пути к папке моделей.
+    fn on_models_dir_input_key(&mut self, key: KeyEvent, input: &mut ModelsDirInput) {
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                let new_path = input.input.trim().to_string();
+                if new_path.is_empty() {
+                    input.error = Some("Введите путь к папке моделей.".to_string());
+                } else {
+                    self.apply_models_dir_change(new_path);
+                }
+            }
+            KeyCode::Backspace => {
+                input.input.pop();
+                input.error = None;
+            }
+            KeyCode::Char(ch) => {
+                input.input.push(ch);
+                input.error = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Применить изменение пути к папке моделей.
+    fn apply_models_dir_change(&mut self, new_path: String) {
+        let new_dir = PathBuf::from(&new_path);
+        
+        // Создаём директорию, если её нет
+        if let Err(err) = std::fs::create_dir_all(&new_dir) {
+            if let Some(ModelsModal::ModelsDir(input)) = &mut self.model_modal {
+                input.error = Some(format!("Не удалось создать директорию: {err}"));
+            }
+            return;
+        }
+
+        // Обновляем конфигурацию
+        self.config.models_dir = new_dir.clone();
+        if let Err(err) = self.config.save() {
+            self.status_message = Some(format!("Ошибка сохранения конфигурации: {err}"));
+            return;
+        }
+
+        // Обновляем менеджер моделей
+        self.model_manager = ModelManager::new(new_dir.clone());
+
+        // Обновляем профили, если они есть
+        for profile in self.profiles.profiles.values_mut() {
+            profile.models_dir = new_dir.clone();
+        }
+        self.save_profiles();
+
+        // Закрываем модальное окно и обновляем список моделей
+        self.model_modal = None;
+        self.status_message = Some(format!("Папка моделей изменена на: {new_path}"));
+        self.request_models_refresh();
     }
 
     /// Обработать клавишу в модальном окне вкладки «Модели».
@@ -774,6 +855,21 @@ impl App {
                 }
                 _ => {}
             },
+            ModelsModal::ModelsDir(input) => {
+                let close = {
+                    let should_close = matches!(key.code, KeyCode::Esc);
+                    if !should_close {
+                        self.on_models_dir_input_key(key, input);
+                        // Закрываем окно, если путь успешно применён
+                        matches!(self.model_modal, None)
+                    } else {
+                        true
+                    }
+                };
+                if close {
+                    return;
+                }
+            }
         }
 
         self.model_modal = Some(modal);
@@ -924,25 +1020,56 @@ impl App {
         let supervisor = self.supervisor.clone();
         let tx = self.tx.clone();
         let manager = self.model_manager.clone();
+        let models_dir = self.config.models_dir.clone();
         handle.spawn(async move {
             let sup = supervisor.lock().await;
+            // Попытка получить модели через активный инстанс
             let profile = sup
                 .snapshots()
                 .into_iter()
                 .find(|snapshot| snapshot.status.is_active())
                 .and_then(|snapshot| sup.instance(&snapshot.profile_name))
                 .map(|instance| instance.profile.clone());
-            let Some(profile) = profile else {
-                return;
+            
+            let result = if let Some(profile) = profile {
+                // Если инстанс активен, получаем модели через него
+                let client = OllamaClient::new(&profile.host, profile.port);
+                manager.list_installed(&client).await
+            } else {
+                // Если нет активных инстансов, читаем из директории напрямую
+                Err(crate::error::AppError::NotImplemented(
+                    "нет запущенных инстансов для получения списка моделей"
+                ))
             };
-            let client = OllamaClient::new(&profile.host, profile.port);
-            let result = manager.list_installed(&client).await;
+            
             drop(sup);
             match result {
                 Ok(models) => {
                     let _ = tx.send(AppMessage::ModelsUpdated(models));
                 }
                 Err(err) => {
+                    // Если не удалось получить через API, попробуем прочитать директорию
+                    if let Ok(entries) = std::fs::read_dir(&models_dir) {
+                        let mut models = Vec::new();
+                        for entry in entries.flatten() {
+                            if entry.path().is_dir() {
+                                let name = entry.file_name().to_string_lossy().to_string();
+                                if name != "ingests" && name != "locks" {
+                                    models.push(crate::ollama::ModelInfo {
+                                        name: format!("{name}:latest"),
+                                        size: 0,
+                                        modified_at: None,
+                                        digest: None,
+                                    });
+                                }
+                            }
+                        }
+                        if !models.is_empty() {
+                            models.sort_by(|a, b| a.name.cmp(&b.name));
+                            let _ = tx.send(AppMessage::ModelsUpdated(models));
+                            return;
+                        }
+                    }
                     let _ = tx.send(AppMessage::Error(format!("Список моделей: {err}")));
                 }
             }

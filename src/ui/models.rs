@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
 use ratatui::Frame;
 
-use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsModal};
+use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, ModelsModal};
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::ui::widgets::{
     format_bytes, panel_block, selected_row_style, table_header_style, usage_bar, ACCENT, ERROR,
@@ -39,6 +39,7 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
     match &app.model_modal {
         Some(ModelsModal::Pull(input)) => draw_pull_modal(frame, area, input, app),
         Some(ModelsModal::Delete(confirm)) => draw_delete_modal(frame, area, confirm),
+        Some(ModelsModal::ModelsDir(input)) => draw_models_dir_modal(frame, area, input),
         None => {}
     }
 }
@@ -257,6 +258,49 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ModelDeleteConfirm
             Style::default().fg(MUTED),
         )),
     ];
+
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+fn draw_models_dir_modal(frame: &mut Frame, area: Rect, input: &ModelsDirInput) {
+    let rect = centered_rect(area, 66, 8.min(area.height));
+    frame.render_widget(Clear, rect);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Сменить папку моделей ")
+        .border_style(Style::default().fg(WARN))
+        .title_style(
+            Style::default()
+                .fg(WARN)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let cursor = "▏";
+    let input_style = Style::default()
+        .fg(WARN)
+        .add_modifier(Modifier::BOLD);
+
+    let mut lines = vec![
+        Line::from("Введите путь к общей папке моделей:"),
+        Line::from(Span::styled(
+            format!(" ▶ {}{cursor}", input.input),
+            input_style,
+        )),
+        Line::from(""),
+    ];
+
+    if let Some(error) = &input.error {
+        lines.push(Line::from(Span::styled(
+            error.clone(),
+            Style::default().fg(ERROR),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "Enter — применить · Esc — отмена",
+            Style::default().fg(MUTED),
+        )));
+    }
 
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }

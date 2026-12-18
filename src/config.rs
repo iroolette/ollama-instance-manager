@@ -6,6 +6,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
+use crate::profiles::ProfileStore;
 
 /// Настройки приложения `ollama-manager`.
 ///
@@ -73,6 +74,54 @@ impl AppConfig {
         Ok(config)
     }
 
+    /// Автоопределить папку моделей на первом старте.
+    ///
+    /// Приоритет: путь из первого профиля (если существует), `~/.ollama/models`,
+    /// `/var/lib/ollama/.ollama/models`, затем fallback на `data_dir/models`.
+    /// Если найдена существующая папка моделей (или в ней есть файлы), обновляет
+    /// `self.models_dir` и сохраняет конфигурацию.
+    pub fn auto_detect_models_dir(&mut self) -> AppResult<()> {
+        let candidates = self.models_dir_candidates();
+        for candidate in candidates {
+            if candidate.is_dir() {
+                if self.models_dir != candidate {
+                    self.models_dir = candidate.clone();
+                    tracing::info!(path = ?candidate, "auto-detected models_dir");
+                    self.save()?;
+                }
+                return Ok(());
+            }
+        }
+        // Fallback: используем путь по умолчанию, но сохраняем, если его нет
+        if !self.models_dir.exists() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Кандидаты на папку моделей в порядке приоритета.
+    fn models_dir_candidates(&self) -> Vec<PathBuf> {
+        let mut candidates = Vec::new();
+
+        // 1. Путь из первого профиля
+        if let Ok(store) = ProfileStore::load(&self.profiles_file) {
+            if let Some(first) = store.profiles.values().next() {
+                candidates.push(first.models_dir.clone());
+            }
+        }
+
+        // 2. Стандартные пути
+        if let Some(home) = directories::BaseDirs::new() {
+            candidates.push(home.home_dir().join(".ollama").join("models"));
+        }
+        candidates.push(PathBuf::from("/var/lib/ollama/.ollama/models"));
+
+        // 3. Fallback: data_dir/models
+        candidates.push(self.models_dir.clone());
+
+        candidates
+    }
+
     /// Сохранить конфигурацию в TOML.
     pub fn save(&self) -> AppResult<()> {
         let path = Self::config_file_path();
@@ -112,4 +161,91 @@ impl AppConfig {
 
 fn default_project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "ollama-manager", "ollama-manager")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("ollama-manager-config-{nanos}-{id}"));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn config_file_path(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn default_config_has_models_dir() {
+        let config = AppConfig::default();
+        assert!(config.models_dir.ends_with("models"));
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let temp = TempDir::new();
+        let config = AppConfig {
+            models_dir: temp.0.join("models"),
+            state_dir: temp.0.join("run"),
+            profiles_file: temp.0.join("profiles.toml"),
+            log_file: temp.0.join("app.log"),
+            refresh_interval_ms: 500,
+            ollama_binary: "ollama-test".to_string(),
+            default_host: "0.0.0.0".to_string(),
+        };
+
+        // Сохраняем в кастомный путь
+        let config_path = temp.config_file_path();
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let contents = toml::to_string_pretty(&config).unwrap();
+        fs::write(&config_path, contents).unwrap();
+
+        // Загружаем (но AppConfig::load() использует свой путь, поэтому проверим roundtrip через toml)
+        let loaded: AppConfig = toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(loaded.refresh_interval_ms, 500);
+        assert_eq!(loaded.ollama_binary, "ollama-test");
+        assert_eq!(loaded.default_host, "0.0.0.0");
+    }
+
+    #[test]
+    fn models_dir_candidates_includes_standard_paths() {
+        let temp = TempDir::new();
+        let config = AppConfig {
+            models_dir: temp.0.join("models"),
+            state_dir: temp.0.join("run"),
+            profiles_file: temp.0.join("profiles.toml"),
+            log_file: temp.0.join("app.log"),
+            refresh_interval_ms: 1000,
+            ollama_binary: "ollama".to_string(),
+            default_host: "127.0.0.1".to_string(),
+        };
+
+        let candidates = config.models_dir_candidates();
+        assert!(!candidates.is_empty());
+        // Fallback должен быть последним
+        assert_eq!(candidates.last().unwrap(), &config.models_dir);
+    }
 }
