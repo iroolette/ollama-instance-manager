@@ -14,8 +14,9 @@ use tokio::sync::{mpsc, Mutex};
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::gpu::GpuInfo;
+use crate::models::ModelManager;
 use crate::monitor::SystemInfo;
-use crate::ollama::{ModelInfo, PullProgress};
+use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
 use crate::profiles::{InstanceProfile, KvCacheType, ProfileStore};
 use crate::supervisor::{InstanceSnapshot, Supervisor};
 use crate::ui::setup::TuiTerminal;
@@ -344,6 +345,33 @@ pub enum ProfileModal {
     Delete(ProfileDeleteConfirm),
 }
 
+/// Состояние модального окна ввода имени модели для скачивания.
+#[derive(Debug, Clone, Default)]
+pub struct ModelPullInput {
+    /// Введённое имя модели.
+    pub input: String,
+    /// Ошибка ввода или скачивания, отображаемая в окне.
+    pub error: Option<String>,
+}
+
+/// Подтверждение удаления модели.
+#[derive(Debug, Clone)]
+pub struct ModelDeleteConfirm {
+    /// Имя удаляемой модели.
+    pub name: String,
+    /// Фокус на кнопке «Да» (иначе — на «Нет»).
+    pub focus_yes: bool,
+}
+
+/// Открытое модальное окно вкладки «Модели».
+#[derive(Debug, Clone)]
+pub enum ModelsModal {
+    /// Ввод имени модели и прогресс скачивания.
+    Pull(ModelPullInput),
+    /// Подтверждение удаления модели.
+    Delete(ModelDeleteConfirm),
+}
+
 fn optional_u32(value: Option<u32>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
@@ -404,6 +432,20 @@ pub enum AppMessage {
     ModelsUpdated(Vec<ModelInfo>),
     /// Прогресс скачивания модели.
     PullProgress(PullProgress),
+    /// Скачивание модели завершено; `error` — текст ошибки при неудаче.
+    PullFinished {
+        /// Имя модели.
+        model: String,
+        /// Ошибка скачивания, если есть.
+        error: Option<String>,
+    },
+    /// Удаление модели завершено; `error` — текст ошибки при неудаче.
+    ModelDeleted {
+        /// Имя модели.
+        model: String,
+        /// Ошибка удаления, если есть.
+        error: Option<String>,
+    },
     /// Новая строка лога инстанса.
     InstanceLog { profile_name: String, line: String },
     /// Ошибка фоновой задачи для отображения пользователю.
@@ -451,8 +493,16 @@ pub struct App {
     pub profile_modal: Option<ProfileModal>,
     /// Установленные модели.
     pub models: Vec<ModelInfo>,
+    /// Индекс выбранной модели в списке.
+    pub model_selected: usize,
+    /// Открытое модальное окно вкладки «Модели».
+    pub model_modal: Option<ModelsModal>,
     /// Текущий прогресс скачивания модели.
     pub pull_progress: Option<PullProgress>,
+    /// Идёт ли сейчас скачивание модели.
+    pub pull_in_progress: bool,
+    /// Менеджер моделей и общей папки `OLLAMA_MODELS`.
+    pub model_manager: ModelManager,
     /// Последние строки логов по имени профиля.
     pub logs: BTreeMap<String, Vec<String>>,
     /// Сообщение для пользователя (ошибки фоновых задач и т.п.).
@@ -481,6 +531,7 @@ impl App {
         let mut supervisor = Supervisor::new(&config);
         supervisor.set_event_tx(tx.clone());
         let supervisor = Arc::new(Mutex::new(supervisor));
+        let model_manager = ModelManager::new(config.models_dir.clone());
 
         Self {
             config,
@@ -497,7 +548,11 @@ impl App {
             monitor_log_scroll: 0,
             profile_modal: None,
             models: Vec::new(),
+            model_selected: 0,
+            model_modal: None,
             pull_progress: None,
+            pull_in_progress: false,
+            model_manager,
             logs: BTreeMap::new(),
             status_message,
             layout: UiLayout::default(),
@@ -527,6 +582,11 @@ impl App {
             .find(|snapshot| snapshot.profile_name == profile_name)
     }
 
+    /// Выбранная модель в списке установленных.
+    pub fn selected_model(&self) -> Option<&ModelInfo> {
+        self.models.get(self.model_selected)
+    }
+
     /// Обновить координаты кликабельных областей после отрисовки.
     pub fn update_layout(&mut self, layout: UiLayout) {
         self.layout = layout;
@@ -534,7 +594,11 @@ impl App {
 
     /// Переключить активную вкладку.
     pub fn select_tab(&mut self, tab: Tab) {
+        let changed = self.active_tab != tab;
         self.active_tab = tab;
+        if changed && tab == Tab::Models {
+            self.request_models_refresh();
+        }
     }
 
     /// Обработать нажатие клавиши.
@@ -544,6 +608,10 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) {
         if self.profile_modal.is_some() {
             self.on_modal_key(key);
+            return;
+        }
+        if self.model_modal.is_some() {
+            self.on_models_modal_key(key);
             return;
         }
 
@@ -563,6 +631,17 @@ impl App {
             }
             KeyCode::Char('d') | KeyCode::Delete if self.active_tab == Tab::Profiles => {
                 self.open_delete_confirm();
+            }
+            KeyCode::Up if self.active_tab == Tab::Models => self.select_previous_model(),
+            KeyCode::Down if self.active_tab == Tab::Models => self.select_next_model(),
+            KeyCode::Char('p') | KeyCode::Char('з') if self.active_tab == Tab::Models => {
+                self.open_pull_modal();
+            }
+            KeyCode::Char('d') | KeyCode::Delete if self.active_tab == Tab::Models => {
+                self.open_model_delete_confirm();
+            }
+            KeyCode::Char('r') | KeyCode::Char('к') if self.active_tab == Tab::Models => {
+                self.request_models_refresh();
             }
             KeyCode::Up if self.active_tab == Tab::Monitor => self.select_previous_monitor(),
             KeyCode::Down if self.active_tab == Tab::Monitor => self.select_next_monitor(),
@@ -629,9 +708,80 @@ impl App {
         self.profile_modal = Some(modal);
     }
 
+    /// Обработать клавишу в модальном окне вкладки «Модели».
+    ///
+    /// Пока окно открыто (в том числе в режиме ввода имени модели), все
+    /// клавиши, включая `q` и `1`-`4`, направляются в него.
+    fn on_models_modal_key(&mut self, key: KeyEvent) {
+        let Some(mut modal) = self.model_modal.take() else {
+            return;
+        };
+
+        match &mut modal {
+            ModelsModal::Pull(input) => {
+                if self.pull_in_progress {
+                    // Во время скачивания ввод заморожен; Esc лишь скрывает
+                    // окно, не прерывая фоновую загрузку.
+                    if key.code != KeyCode::Esc {
+                        self.model_modal = Some(modal);
+                    }
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter => {
+                        let model = input.input.trim().to_string();
+                        if model.is_empty() {
+                            input.error =
+                                Some("Введите имя модели, например qwen3:8b.".to_string());
+                        } else {
+                            self.model_modal = Some(modal);
+                            self.start_model_pull(model);
+                            return;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        input.input.pop();
+                        input.error = None;
+                    }
+                    KeyCode::Char(ch) => {
+                        input.input.push(ch);
+                        input.error = None;
+                    }
+                    _ => {}
+                }
+            }
+            ModelsModal::Delete(confirm) => match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('н') => {
+                    return;
+                }
+                KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Char(' ') => confirm.focus_yes = !confirm.focus_yes,
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('д') => {
+                    let name = confirm.name.clone();
+                    self.start_model_delete(name);
+                    return;
+                }
+                KeyCode::Enter => {
+                    if confirm.focus_yes {
+                        let name = confirm.name.clone();
+                        self.start_model_delete(name);
+                    }
+                    return;
+                }
+                _ => {}
+            },
+        }
+
+        self.model_modal = Some(modal);
+    }
+
     /// Обработать событие мыши: клик по вкладке или кнопке нижней панели.
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        if self.profile_modal.is_some() {
+        if self.profile_modal.is_some() || self.model_modal.is_some() {
             return;
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
@@ -655,8 +805,52 @@ impl App {
             }
             AppMessage::SystemUpdated(system) => self.system = system,
             AppMessage::InstancesUpdated(instances) => self.instances = instances,
-            AppMessage::ModelsUpdated(models) => self.models = models,
+            AppMessage::ModelsUpdated(models) => {
+                self.models = models;
+                self.clamp_model_selection();
+            }
             AppMessage::PullProgress(progress) => self.pull_progress = Some(progress),
+            AppMessage::PullFinished { model, error } => {
+                self.pull_in_progress = false;
+                self.pull_progress = None;
+                match error {
+                    Some(err) => {
+                        let text = format!("Ошибка скачивания {model}: {err}");
+                        self.status_message = Some(text.clone());
+                        if let Some(ModelsModal::Pull(input)) = &mut self.model_modal {
+                            input.error = Some(text);
+                        }
+                    }
+                    None => {
+                        self.status_message = Some(format!("Модель {model} скачана."));
+                        if matches!(self.model_modal, Some(ModelsModal::Pull(_))) {
+                            self.model_modal = None;
+                        }
+                        if !self.models.iter().any(|item| item.name == model) {
+                            self.models.push(ModelInfo {
+                                name: model,
+                                size: 0,
+                                modified_at: None,
+                                digest: None,
+                            });
+                            self.models.sort_by(|a, b| a.name.cmp(&b.name));
+                            self.clamp_model_selection();
+                        }
+                        self.request_models_refresh();
+                    }
+                }
+            }
+            AppMessage::ModelDeleted { model, error } => match error {
+                Some(err) => {
+                    self.status_message = Some(format!("Ошибка удаления {model}: {err}"));
+                }
+                None => {
+                    self.status_message = Some(format!("Модель {model} удалена."));
+                    self.models.retain(|item| item.name != model);
+                    self.clamp_model_selection();
+                    self.request_models_refresh();
+                }
+            },
             AppMessage::InstanceLog { profile_name, line } => {
                 let lines = self.logs.entry(profile_name).or_default();
                 lines.push(line);
@@ -671,6 +865,167 @@ impl App {
 
     /// Тик обновления UI (зарезервировано для будущей логики).
     pub fn on_tick(&mut self) {}
+
+    /// Выбрать предыдущую модель в списке (циклически).
+    fn select_previous_model(&mut self) {
+        let len = self.models.len();
+        if len > 0 {
+            self.model_selected = (self.model_selected + len - 1) % len;
+        }
+    }
+
+    /// Выбрать следующую модель в списке (циклически).
+    fn select_next_model(&mut self) {
+        let len = self.models.len();
+        if len > 0 {
+            self.model_selected = (self.model_selected + 1) % len;
+        }
+    }
+
+    /// Удержать индекс выбранной модели в пределах списка.
+    fn clamp_model_selection(&mut self) {
+        let len = self.models.len();
+        if len == 0 {
+            self.model_selected = 0;
+        } else if self.model_selected >= len {
+            self.model_selected = len - 1;
+        }
+    }
+
+    /// Открыть модальное окно скачивания модели.
+    fn open_pull_modal(&mut self) {
+        if self.pull_in_progress {
+            self.status_message = Some("Скачивание модели уже выполняется.".to_string());
+            return;
+        }
+        self.model_modal = Some(ModelsModal::Pull(ModelPullInput::default()));
+    }
+
+    /// Открыть подтверждение удаления выбранной модели.
+    fn open_model_delete_confirm(&mut self) {
+        match self.selected_model().map(|model| model.name.clone()) {
+            Some(name) => {
+                self.model_modal = Some(ModelsModal::Delete(ModelDeleteConfirm {
+                    name,
+                    focus_yes: false,
+                }));
+            }
+            None => {
+                self.status_message = Some("Нет выбранной модели для удаления.".to_string());
+            }
+        }
+    }
+
+    /// Запросить обновление списка моделей через запущенный инстанс.
+    fn request_models_refresh(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let supervisor = self.supervisor.clone();
+        let tx = self.tx.clone();
+        let manager = self.model_manager.clone();
+        handle.spawn(async move {
+            let sup = supervisor.lock().await;
+            let profile = sup
+                .snapshots()
+                .into_iter()
+                .find(|snapshot| snapshot.status.is_active())
+                .and_then(|snapshot| sup.instance(&snapshot.profile_name))
+                .map(|instance| instance.profile.clone());
+            let Some(profile) = profile else {
+                return;
+            };
+            let client = OllamaClient::new(&profile.host, profile.port);
+            let result = manager.list_installed(&client).await;
+            drop(sup);
+            match result {
+                Ok(models) => {
+                    let _ = tx.send(AppMessage::ModelsUpdated(models));
+                }
+                Err(err) => {
+                    let _ = tx.send(AppMessage::Error(format!("Список моделей: {err}")));
+                }
+            }
+        });
+    }
+
+    /// Запустить фоновое скачивание модели (с временным CPU-инстансом при необходимости).
+    fn start_model_pull(&mut self, model: String) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            if let Some(ModelsModal::Pull(input)) = &mut self.model_modal {
+                input.error = Some("Нет async runtime для скачивания модели.".to_string());
+            }
+            return;
+        };
+        self.pull_in_progress = true;
+        self.pull_progress = Some(PullProgress {
+            model: model.clone(),
+            status: "подготовка...".to_string(),
+            ..PullProgress::default()
+        });
+        self.status_message = Some(format!("Скачивание модели {model}..."));
+
+        let supervisor = self.supervisor.clone();
+        let tx = self.tx.clone();
+        let manager = self.model_manager.clone();
+        handle.spawn(async move {
+            let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
+            let forward_tx = tx.clone();
+            let forward = tokio::spawn(async move {
+                while let Some(progress) = progress_rx.recv().await {
+                    if forward_tx.send(AppMessage::PullProgress(progress)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let result = {
+                let mut sup = supervisor.lock().await;
+                manager.pull(&model, &mut sup, progress_tx).await
+            };
+            let _ = forward.await;
+            let _ = tx.send(AppMessage::PullFinished {
+                model,
+                error: result.err().map(|err| err.to_string()),
+            });
+        });
+    }
+
+    /// Запустить фоновое удаление модели через запущенный инстанс.
+    fn start_model_delete(&mut self, model: String) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.status_message = Some("Нет async runtime для удаления модели.".to_string());
+            return;
+        };
+        self.status_message = Some(format!("Удаление модели {model}..."));
+
+        let supervisor = self.supervisor.clone();
+        let tx = self.tx.clone();
+        let manager = self.model_manager.clone();
+        handle.spawn(async move {
+            let sup = supervisor.lock().await;
+            let profile = sup
+                .snapshots()
+                .into_iter()
+                .find(|snapshot| snapshot.status.is_active())
+                .and_then(|snapshot| sup.instance(&snapshot.profile_name))
+                .map(|instance| instance.profile.clone());
+            let result: Result<(), String> = match profile {
+                Some(profile) => {
+                    let client = OllamaClient::new(&profile.host, profile.port);
+                    manager
+                        .delete(&model, &client)
+                        .await
+                        .map_err(|err| err.to_string())
+                }
+                None => Err("нет запущенного инстанса Ollama".to_string()),
+            };
+            drop(sup);
+            let _ = tx.send(AppMessage::ModelDeleted {
+                model,
+                error: result.err(),
+            });
+        });
+    }
 
     /// Выбрать предыдущий профиль в списке (циклически).
     fn select_previous_profile(&mut self) {
@@ -1218,6 +1573,88 @@ mod tests {
         app.on_key(key(KeyCode::Esc));
         assert!(app.profile_modal.is_none());
         assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn models_modal_captures_text_input_and_hotkeys() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(temp.config(), tx);
+        app.active_tab = Tab::Models;
+
+        app.on_key(key(KeyCode::Char('p')));
+        assert!(matches!(app.model_modal, Some(ModelsModal::Pull(_))));
+
+        // Буквы и цифры-хоткеи попадают в поле ввода, а не в глобальные действия.
+        app.on_key(key(KeyCode::Char('q')));
+        app.on_key(key(KeyCode::Char('1')));
+        app.on_key(key(KeyCode::Char('3')));
+        assert!(!app.should_quit);
+        assert_eq!(app.active_tab, Tab::Models);
+
+        let Some(ModelsModal::Pull(input)) = &app.model_modal else {
+            panic!("окно скачивания должно остаться открытым");
+        };
+        assert_eq!(input.input, "q13");
+
+        app.on_key(key(KeyCode::Backspace));
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.model_modal.is_none());
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn models_selection_delete_and_pull_finish_update_state() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(temp.config(), tx);
+        let model = |name: &str, size: u64| ModelInfo {
+            name: name.to_string(),
+            size,
+            modified_at: None,
+            digest: None,
+        };
+        app.handle_message(AppMessage::ModelsUpdated(vec![
+            model("alpha:1b", 100),
+            model("beta:7b", 200),
+        ]));
+        app.active_tab = Tab::Models;
+
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.model_selected, 1);
+        assert_eq!(
+            app.selected_model().map(|item| item.name.as_str()),
+            Some("beta:7b")
+        );
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.model_selected, 0);
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.model_selected, 1);
+
+        app.on_key(key(KeyCode::Char('d')));
+        let Some(ModelsModal::Delete(confirm)) = &app.model_modal else {
+            panic!("подтверждение удаления не открылось");
+        };
+        assert_eq!(confirm.name, "beta:7b");
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.model_modal.is_none());
+
+        app.handle_message(AppMessage::ModelDeleted {
+            model: "beta:7b".to_string(),
+            error: None,
+        });
+        assert_eq!(app.models.len(), 1);
+        assert_eq!(app.models[0].name, "alpha:1b");
+
+        app.model_modal = Some(ModelsModal::Pull(ModelPullInput::default()));
+        app.pull_in_progress = true;
+        app.handle_message(AppMessage::PullFinished {
+            model: "gamma:3b".to_string(),
+            error: None,
+        });
+        assert!(!app.pull_in_progress);
+        assert!(app.model_modal.is_none());
+        assert!(app.models.iter().any(|item| item.name == "gamma:3b"));
     }
 
     #[test]

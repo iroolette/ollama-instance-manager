@@ -7,14 +7,17 @@
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use ratatui::Frame;
 
 use crate::app::App;
 use crate::gpu::GpuInfo;
 use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
-use crate::ui::widgets::{format_mib, format_percent, format_temperature, usage_bar};
+use crate::ui::widgets::{
+    format_mib, format_percent, format_temperature, panel_block, selected_row_style,
+    table_header_style, usage_bar, ERROR, MUTED, OK, WARN,
+};
 use crate::ui::CommandButton;
 
 /// Отрисовать экран вкладки «Монитор».
@@ -94,9 +97,7 @@ fn draw_resources(
         None => lines.push(Line::from("RAM: нет данных")),
     }
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Ресурсы (GPU / RAM) ");
+    let block = panel_block("Ресурсы (GPU / RAM)");
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -107,11 +108,7 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
         Cell::from("PID"),
         Cell::from("Загруженные модели (VRAM)"),
     ])
-    .style(
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
+    .style(table_header_style());
 
     let names = app.profile_names();
     let rows: Vec<Row> = if names.is_empty() {
@@ -128,10 +125,7 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
             .map(|(index, name)| {
                 let selected = index == app.monitor_selected;
                 let row_style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
+                    selected_row_style()
                 } else {
                     Style::default()
                 };
@@ -143,12 +137,12 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
                     None => ServerStatus::Stopped.label().to_string(),
                 };
                 let status_style = match snapshot.map(|snap| &snap.status) {
-                    Some(ServerStatus::Running) => Style::default().fg(Color::Green),
+                    Some(ServerStatus::Running) => Style::default().fg(OK),
                     Some(ServerStatus::Starting) | Some(ServerStatus::Stopping) => {
-                        Style::default().fg(Color::Yellow)
+                        Style::default().fg(WARN)
                     }
-                    Some(ServerStatus::Error(_)) => Style::default().fg(Color::Red),
-                    _ => Style::default().fg(Color::DarkGray),
+                    Some(ServerStatus::Error(_)) => Style::default().fg(ERROR),
+                    _ => Style::default().fg(MUTED),
                 };
                 let status_cell = Cell::from(status_text).style(if selected {
                     Style::default()
@@ -188,26 +182,22 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let widths = [
-        Constraint::Percentage(25),
+        Constraint::Min(16),
         Constraint::Length(18),
         Constraint::Length(8),
-        Constraint::Min(10),
+        Constraint::Min(12),
     ];
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Инстансы (↑/↓ — выбор) "),
-        );
+        .block(panel_block("Инстансы (↑/↓ — выбор)"));
     frame.render_widget(table, area);
 }
 
 fn draw_actions(frame: &mut Frame, area: Rect) -> Vec<(CommandButton, Rect)> {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Действия: s — запустить, o — остановить, r — перезапустить, PgUp/PgDn — логи ");
+    let block = panel_block(
+        "Действия: s — запустить, o — остановить, r — перезапустить, PgUp/PgDn — логи",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -215,13 +205,9 @@ fn draw_actions(frame: &mut Frame, area: Rect) -> Vec<(CommandButton, Rect)> {
         .spacing(1)
         .split(inner);
     let buttons = [
-        (CommandButton::MonitorStart, " s Запустить ", Color::Green),
-        (CommandButton::MonitorStop, " o Остановить ", Color::Red),
-        (
-            CommandButton::MonitorRestart,
-            " r Перезапустить ",
-            Color::Yellow,
-        ),
+        (CommandButton::MonitorStart, " s Запустить ", OK),
+        (CommandButton::MonitorStop, " o Остановить ", ERROR),
+        (CommandButton::MonitorRestart, " r Перезапустить ", WARN),
     ];
 
     let mut rects = Vec::with_capacity(buttons.len());
@@ -274,6 +260,6 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
         None => " Логи (профиль не выбран) ".to_string(),
     };
     let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
-    let block = Block::default().borders(Borders::ALL).title(title);
+    let block = panel_block(title);
     frame.render_widget(Paragraph::new(text).block(block), area);
 }

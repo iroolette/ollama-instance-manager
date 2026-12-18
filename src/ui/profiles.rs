@@ -13,6 +13,9 @@ use crate::app::{
     App, ProfileDeleteConfirm, ProfileEditor, ProfileEditorMode, ProfileField, ProfileModal,
 };
 use crate::profiles::InstanceProfile;
+use crate::ui::widgets::{
+    panel_block, selected_row_style, table_header_style, ERROR, MUTED, WARN,
+};
 
 /// Ширина модального окна редактора.
 const EDITOR_WIDTH: u16 = 78;
@@ -36,16 +39,16 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Профили: ↑/↓ — выбор, n — новый, e/Enter — изменить, d/Delete — удалить ")
-        .border_style(Style::default().fg(Color::DarkGray));
+    let block = panel_block("Профили: ↑/↓ — выбор, n — новый, e/Enter — изменить, d/Delete — удалить");
 
     let names = app.profile_names();
     if names.is_empty() {
         let paragraph = Paragraph::new(vec![
             Line::from("Профили не настроены."),
-            Line::from("Нажмите n, чтобы создать первый профиль."),
+            Line::from(Span::styled(
+                "Нажмите n, чтобы создать первый профиль.",
+                Style::default().fg(MUTED),
+            )),
         ])
         .block(block);
         frame.render_widget(paragraph, area);
@@ -59,10 +62,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             let profile = app.profiles.get(name)?;
             let selected = index == app.profile_selected;
             let style = if selected {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                selected_row_style()
             } else {
                 Style::default()
             };
@@ -80,21 +80,20 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let header = Row::new(vec!["Имя", "GPU", "Порт", "Контекст", "KV-кэш", "Flash"]).style(
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
+    let header = Row::new(vec![
+        "Имя", "GPU", "Порт", "Контекст", "KV-кэш", "Flash",
+    ])
+    .style(table_header_style());
 
     let table = Table::new(
         rows,
         [
-            Constraint::Min(12),
+            Constraint::Min(14),
+            Constraint::Length(5),
             Constraint::Length(6),
-            Constraint::Length(6),
-            Constraint::Length(9),
+            Constraint::Length(10),
             Constraint::Length(8),
-            Constraint::Length(6),
+            Constraint::Length(7),
         ],
     )
     .header(header)
@@ -105,13 +104,17 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Параметры выбранного профиля ")
-        .border_style(Style::default().fg(Color::DarkGray));
+    let block = panel_block("Параметры выбранного профиля");
 
     let Some(profile) = app.selected_profile() else {
-        frame.render_widget(Paragraph::new("Профиль не выбран.").block(block), area);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "Профиль не выбран.",
+                Style::default().fg(MUTED),
+            ))
+            .block(block),
+            area,
+        );
         return;
     };
 
@@ -150,7 +153,7 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(message) = &app.status_message {
         lines.push(Line::from(Span::styled(
             message.clone(),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(WARN),
         )));
     }
 
@@ -169,7 +172,12 @@ fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .border_style(Style::default().fg(Color::Yellow));
+        .border_style(Style::default().fg(WARN))
+        .title_style(
+            Style::default()
+                .fg(WARN)
+                .add_modifier(Modifier::BOLD),
+        );
 
     let mut lines = Vec::with_capacity(ProfileField::ALL.len() + 2);
     for field in ProfileField::ALL {
@@ -188,7 +196,7 @@ fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
         };
         let style = if focused {
             Style::default()
-                .fg(Color::Yellow)
+                .fg(WARN)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -207,13 +215,13 @@ fn draw_editor_modal(frame: &mut Frame, area: Rect, editor: &ProfileEditor) {
     if let Some(error) = &editor.error {
         lines.push(Line::from(Span::styled(
             error.clone(),
-            Style::default().fg(Color::Red),
+            Style::default().fg(ERROR),
         )));
     }
 
     lines.push(Line::from(Span::styled(
         "Enter — сохранить · Esc — отмена · Tab/↑↓ — поле",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(MUTED),
     )));
 
     frame.render_widget(Paragraph::new(lines).block(block), rect);
@@ -226,7 +234,12 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ProfileDeleteConfi
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" Удаление профиля ")
-        .border_style(Style::default().fg(Color::Red));
+        .border_style(Style::default().fg(ERROR))
+        .title_style(
+            Style::default()
+                .fg(ERROR)
+                .add_modifier(Modifier::BOLD),
+        );
 
     let buttons = Line::from(vec![
         Span::raw("  "),
@@ -242,7 +255,7 @@ fn draw_delete_modal(frame: &mut Frame, area: Rect, confirm: &ProfileDeleteConfi
         buttons,
         Line::from(Span::styled(
             "y/Enter — удалить · n/Esc — отмена",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(MUTED),
         )),
     ];
 
@@ -253,10 +266,10 @@ fn button_span(label: &'static str, focused: bool) -> Span<'static> {
     let style = if focused {
         Style::default()
             .fg(Color::Black)
-            .bg(Color::Yellow)
+            .bg(WARN)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(MUTED)
     };
     Span::styled(label, style)
 }
@@ -296,4 +309,17 @@ fn kv_label(profile: &InstanceProfile) -> String {
         .kv_cache_type
         .map(|value| value.as_env_value().to_string())
         .unwrap_or_else(|| "—".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_values_render_context_and_empty_marker() {
+        assert_eq!(optional_u32(Some(8192)), "8192");
+        assert_eq!(optional_u32(None), "—");
+        assert_eq!(optional_bool(Some(true)), "true");
+        assert_eq!(optional_bool(None), "—");
+    }
 }

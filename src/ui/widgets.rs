@@ -11,6 +11,45 @@ use ratatui::Frame;
 
 use crate::app::Tab;
 
+/// Акцентный цвет заголовков и выбранных элементов (htop/btop-палитра).
+pub const ACCENT: Color = Color::Cyan;
+/// Цвет предупреждений и подсказок.
+pub const WARN: Color = Color::Yellow;
+/// Цвет ошибок.
+pub const ERROR: Color = Color::Red;
+/// Цвет успешных состояний.
+pub const OK: Color = Color::Green;
+/// Контрастный цвет неактивных подписей и рамок.
+pub const MUTED: Color = Color::Gray;
+
+/// Единая рамка панели с заголовком в стиле htop/btop.
+pub fn panel_block(title: impl Into<String>) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {} ", title.into()))
+        .border_style(Style::default().fg(MUTED))
+        .title_style(
+            Style::default()
+                .fg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )
+}
+
+/// Стиль выбранной строки таблицы или списка.
+pub fn selected_row_style() -> Style {
+    Style::default()
+        .fg(Color::Black)
+        .bg(ACCENT)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Стиль заголовка таблицы.
+pub fn table_header_style() -> Style {
+    Style::default()
+        .fg(ACCENT)
+        .add_modifier(Modifier::BOLD)
+}
+
 /// Действие, привязанное к кликабельной области интерфейса.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandButton {
@@ -73,10 +112,10 @@ pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Tab, Rect)>
             let style = if *tab == active {
                 Style::default()
                     .fg(Color::Black)
-                    .bg(Color::Cyan)
+                    .bg(ACCENT)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray).bg(Color::DarkGray)
+                Style::default().fg(Color::White).bg(Color::Blue)
             };
             let block = Block::default().borders(Borders::ALL).border_style(style);
             let paragraph = Paragraph::new(Line::from(label))
@@ -102,12 +141,12 @@ pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Comm
         let style = if *tab == active {
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Yellow)
+                .bg(WARN)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Gray)
+                .bg(MUTED)
                 .add_modifier(Modifier::BOLD)
         };
         let paragraph = Paragraph::new(Line::from(format!(" {label} ")))
@@ -120,7 +159,7 @@ pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Comm
     let quit_rect = chunks[4];
     let quit_style = Style::default()
         .fg(Color::White)
-        .bg(Color::Red)
+        .bg(ERROR)
         .add_modifier(Modifier::BOLD);
     let quit = Paragraph::new(Line::from(" q Выход "))
         .style(quit_style)
@@ -133,10 +172,7 @@ pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Comm
 
 /// Отрисовать экран-заглушку с рамкой и текстом.
 pub fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, lines: &[String]) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {title} "))
-        .border_style(Style::default().fg(Color::DarkGray));
+    let block = panel_block(title);
     let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
     let paragraph = Paragraph::new(text).block(block);
     frame.render_widget(paragraph, area);
