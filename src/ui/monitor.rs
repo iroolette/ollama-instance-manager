@@ -5,8 +5,8 @@
 //! логов выбранного инстанса снизу. Возвращает кликабельные области кнопок.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use ratatui::Frame;
 
@@ -16,8 +16,9 @@ use crate::i18n::{Dict, Language};
 use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
 use crate::ui::widgets::{
-    format_mib, format_percent, format_temperature, panel_block, selected_row_style,
-    table_header_style, usage_bar, ERROR, MUTED, OK, WARN,
+    format_mib, format_percent, format_temperature, key_label_line, panel_block,
+    selected_row_style, split_key_label, styled_usage_line, table_header_style, usage_bar, ERROR,
+    MUTED, OK, TEXT, WARN,
 };
 use crate::ui::CommandButton;
 
@@ -66,13 +67,19 @@ fn draw_resources(
     let mut lines: Vec<Line> = Vec::new();
 
     if let Some(error) = gpu_error {
-        lines.push(Line::from(Dict::gpu_nvml_error(lang, error)));
+        lines.push(Line::from(Span::styled(
+            Dict::gpu_nvml_error(lang, error),
+            Style::default().fg(ERROR),
+        )));
     } else if gpus.is_empty() {
-        lines.push(Line::from(Dict::gpu_not_detected(lang)));
+        lines.push(Line::from(Span::styled(
+            Dict::gpu_not_detected(lang),
+            Style::default().fg(MUTED),
+        )));
     } else {
         for gpu in gpus {
             let usage = gpu.vram_usage_percent();
-            lines.push(Line::from(Dict::gpu_monitor_line(
+            let text = Dict::gpu_monitor_line(
                 lang,
                 gpu.index as usize,
                 &gpu.name,
@@ -82,27 +89,37 @@ fn draw_resources(
                 &format_mib(gpu.total_vram_mb, lang),
                 &format_percent(gpu.utilization_percent, lang),
                 &format_temperature(gpu.temperature_c, lang),
-            )));
+            );
+            lines.push(styled_usage_line(text, 14, usage));
         }
     }
 
     match ram {
         Some(ram) => {
             let usage = ram.usage_percent();
-            lines.push(Line::from(Dict::ram_monitor_line(
+            let text = Dict::ram_monitor_line(
                 lang,
                 &usage_bar(usage, 14),
                 usage,
                 &format_mib(ram.used_mb(), lang),
                 &format_mib(ram.total_mb(), lang),
                 &format_mib(ram.available_mb(), lang),
-            )));
+            );
+            lines.push(styled_usage_line(text, 14, usage));
         }
-        None => lines.push(Line::from(Dict::ram_no_data(lang))),
+        None => lines.push(Line::from(Span::styled(
+            Dict::ram_no_data(lang),
+            Style::default().fg(MUTED),
+        ))),
     }
 
     let block = panel_block(Dict::resources_panel(lang));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
 }
 
 fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
@@ -190,14 +207,15 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let widths = [
-        Constraint::Min(12),
+        Constraint::Fill(2),
         Constraint::Length(16),
         Constraint::Length(8),
-        Constraint::Min(25),
+        Constraint::Fill(3),
     ];
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
+        .style(Style::default().fg(TEXT))
         .block(panel_block(Dict::instances_panel(lang)));
     frame.render_widget(table, area);
 }
@@ -228,13 +246,16 @@ fn draw_actions(frame: &mut Frame, area: Rect, lang: Language) -> Vec<(CommandBu
     let mut rects = Vec::with_capacity(buttons.len());
     for (index, (command, label, color)) in buttons.into_iter().enumerate() {
         let rect = chunks[index];
-        let style = Style::default()
-            .fg(Color::Black)
-            .bg(color)
-            .add_modifier(Modifier::BOLD);
-        let paragraph = Paragraph::new(Line::from(label))
-            .style(style)
-            .alignment(Alignment::Center);
+        let (key, caption) = split_key_label(label);
+        let line = key_label_line(
+            key,
+            caption,
+            color,
+            Style::default()
+                .fg(color)
+                .add_modifier(Modifier::BOLD),
+        );
+        let paragraph = Paragraph::new(line).alignment(Alignment::Center);
         frame.render_widget(paragraph, rect);
         rects.push((command, rect));
     }
@@ -275,7 +296,12 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
     };
     let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
     let block = panel_block(title);
-    frame.render_widget(Paragraph::new(text).block(block), area);
+    frame.render_widget(
+        Paragraph::new(text)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
 }
 
 #[cfg(test)]

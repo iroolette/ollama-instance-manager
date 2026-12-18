@@ -1617,6 +1617,7 @@ impl App {
         match command {
             CommandButton::Tab(tab) => self.select_tab(tab),
             CommandButton::Quit => self.should_quit = true,
+            CommandButton::ToggleLanguage => self.toggle_language(),
             CommandButton::MonitorStart => {
                 self.trigger_selected_monitor_action(MonitorAction::Start)
             }

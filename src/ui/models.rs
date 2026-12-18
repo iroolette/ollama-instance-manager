@@ -6,21 +6,21 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table};
 use ratatui::Frame;
 
 use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, ModelsModal};
 use crate::i18n::{Dict, Language};
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::ui::widgets::{
-    format_bytes, panel_block, selected_row_style, table_header_style, usage_bar, ACCENT, ERROR,
-    MUTED, OK, WARN,
+    format_bytes, modal_block, panel_block, selected_row_style, styled_usage_line,
+    table_header_style, usage_bar, usage_bar_spans, ACCENT, ERROR, MUTED, TEXT, WARN,
 };
 
 /// Ширина модального окна скачивания.
-const PULL_WIDTH: u16 = 78;
+const PULL_WIDTH: u16 = 84;
 /// Ширина модального окна подтверждения удаления.
-const DELETE_WIDTH: u16 = 56;
+const DELETE_WIDTH: u16 = 58;
 
 /// Отрисовать экран вкладки «Модели».
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -52,9 +52,14 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines = vec![Line::from(vec![
         Span::styled(
             Dict::models_dir(lang, &app.config.models_dir.display().to_string()),
-            Style::default().fg(MUTED),
+            Style::default().fg(TEXT),
         ),
-        Span::styled(Dict::models_disk_change(lang), Style::default().fg(ACCENT)),
+        Span::styled(
+            Dict::models_disk_change(lang),
+            Style::default()
+                .fg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
     ])];
 
     if let Some(disk) = &app.system.disk {
@@ -68,16 +73,20 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
             &format_bytes(disk.used_bytes, lang),
             usage,
         )));
-        lines.push(Line::from(vec![
-            Span::styled(Dict::models_disk_scale(lang), Style::default().fg(MUTED)),
-            Span::raw(" "),
+        let used_free = Dict::models_disk_used_free(lang, usage, free_percent);
+        let mut scale = vec![
             Span::styled(
-                format!("[{}]", usage_bar(usage, 28)),
-                Style::default().fg(usage_color(usage)),
+                format!("{} ", Dict::models_disk_scale(lang)),
+                Style::default().fg(MUTED),
             ),
-            Span::raw(" "),
-            Span::raw(Dict::models_disk_used_free(lang, usage, free_percent)),
-        ]));
+            Span::styled("[", Style::default().fg(TEXT)),
+        ];
+        scale.extend(usage_bar_spans(usage, 28));
+        scale.push(Span::styled(
+            format!("] {used_free}"),
+            Style::default().fg(TEXT),
+        ));
+        lines.push(Line::from(scale));
     } else if let Some(error) = &app.system.disk_error {
         lines.push(Line::from(Span::styled(
             Dict::models_disk_error(lang, error),
@@ -90,7 +99,12 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
@@ -105,7 +119,12 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(MUTED),
             )),
         ];
-        frame.render_widget(Paragraph::new(lines).block(block), area);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().fg(TEXT))
+                .block(block),
+            area,
+        );
         return;
     }
 
@@ -125,13 +144,14 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(
         rows,
         [
-            Constraint::Min(20),
-            Constraint::Length(12),
+            Constraint::Fill(1),
+            Constraint::Length(14),
             Constraint::Length(20),
         ],
     )
     .header(header)
     .column_spacing(1)
+    .style(Style::default().fg(TEXT))
     .block(block);
     frame.render_widget(table, area);
 }
@@ -173,7 +193,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         Line::from("")
     };
-    frame.render_widget(Paragraph::new(line), area);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().fg(TEXT)),
+        area,
+    );
 }
 
 fn draw_pull_modal(
@@ -186,15 +209,7 @@ fn draw_pull_modal(
     let rect = centered_rect(area, PULL_WIDTH, 9.min(area.height));
     frame.render_widget(Clear, rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Dict::pull_model_title(lang))
-        .border_style(Style::default().fg(WARN))
-        .title_style(
-            Style::default()
-                .fg(WARN)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = modal_block(Dict::pull_model_title(lang), ACCENT);
 
     let cursor = if app.pull_in_progress { "" } else { "▏" };
     let input_style = if app.pull_in_progress {
@@ -243,7 +258,12 @@ fn draw_pull_modal(
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        rect,
+    );
 }
 
 fn draw_delete_modal(
@@ -255,15 +275,7 @@ fn draw_delete_modal(
     let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Dict::delete_model_title(lang))
-        .border_style(Style::default().fg(ERROR))
-        .title_style(
-            Style::default()
-                .fg(ERROR)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = modal_block(Dict::delete_model_title(lang), ERROR);
 
     let buttons = Line::from(vec![
         Span::raw("  "),
@@ -274,7 +286,10 @@ fn draw_delete_modal(
 
     let lines = vec![
         Line::from(Dict::delete_model_confirm(lang, &confirm.name)),
-        Line::from(Dict::delete_model_warning(lang)),
+        Line::from(Span::styled(
+            Dict::delete_model_warning(lang),
+            Style::default().fg(WARN),
+        )),
         Line::from(""),
         buttons,
         Line::from(Span::styled(
@@ -283,7 +298,12 @@ fn draw_delete_modal(
         )),
     ];
 
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        rect,
+    );
 }
 
 fn draw_models_dir_modal(
@@ -292,18 +312,10 @@ fn draw_models_dir_modal(
     input: &ModelsDirInput,
     lang: Language,
 ) {
-    let rect = centered_rect(area, 66, 8.min(area.height));
+    let rect = centered_rect(area, 72, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Dict::models_dir_title(lang))
-        .border_style(Style::default().fg(WARN))
-        .title_style(
-            Style::default()
-                .fg(WARN)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = modal_block(Dict::models_dir_title(lang), ACCENT);
 
     let cursor = "▏";
     let input_style = Style::default()
@@ -331,7 +343,12 @@ fn draw_models_dir_modal(
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        rect,
+    );
 }
 
 fn button_span(label: &'static str, focused: bool) -> Span<'static> {
@@ -364,12 +381,7 @@ fn progress_line(progress: &PullProgress, bar_width: usize, lang: Language) -> L
             ));
         }
     }
-    Line::from(Span::styled(
-        text,
-        Style::default()
-            .fg(WARN)
-            .add_modifier(Modifier::BOLD),
-    ))
+    styled_usage_line(text, bar_width, percent)
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -405,16 +417,6 @@ fn format_modified(value: Option<&str>) -> String {
         "—".to_string()
     } else {
         compact
-    }
-}
-
-fn usage_color(percent: u16) -> Color {
-    if percent >= 90 {
-        ERROR
-    } else if percent >= 75 {
-        WARN
-    } else {
-        OK
     }
 }
 

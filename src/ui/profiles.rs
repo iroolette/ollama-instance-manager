@@ -6,7 +6,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table};
 use ratatui::Frame;
 
 use crate::app::{
@@ -15,13 +15,13 @@ use crate::app::{
 use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
 use crate::ui::widgets::{
-    panel_block, selected_row_style, table_header_style, ERROR, MUTED, WARN,
+    modal_block, panel_block, selected_row_style, table_header_style, ERROR, MUTED, TEXT, WARN,
 };
 
 /// Ширина модального окна редактора.
-const EDITOR_WIDTH: u16 = 78;
+const EDITOR_WIDTH: u16 = 82;
 /// Ширина модального окна подтверждения удаления.
-const DELETE_WIDTH: u16 = 54;
+const DELETE_WIDTH: u16 = 56;
 
 /// Отрисовать экран вкладки «Профили».
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -53,6 +53,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(MUTED),
             )),
         ])
+        .style(Style::default().fg(TEXT))
         .block(block);
         frame.render_widget(paragraph, area);
         return;
@@ -96,7 +97,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(
         rows,
         [
-            Constraint::Min(14),
+            Constraint::Fill(1),
             Constraint::Length(5),
             Constraint::Length(6),
             Constraint::Length(10),
@@ -106,6 +107,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     )
     .header(header)
     .column_spacing(1)
+    .style(Style::default().fg(TEXT))
     .block(block);
 
     frame.render_widget(table, area);
@@ -121,6 +123,7 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
                 Dict::no_profile_selected(lang),
                 Style::default().fg(MUTED),
             ))
+            .style(Style::default().fg(TEXT))
             .block(block),
             area,
         );
@@ -166,7 +169,12 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
 }
 
 fn draw_editor_modal(
@@ -183,15 +191,7 @@ fn draw_editor_modal(
         ProfileEditorMode::Create => Dict::new_profile(lang),
         ProfileEditorMode::Edit => Dict::edit_profile(lang),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(WARN))
-        .title_style(
-            Style::default()
-                .fg(WARN)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = modal_block(title, crate::ui::widgets::ACCENT);
 
     let mut lines = Vec::with_capacity(ProfileField::ALL.len() + 2);
     for field in ProfileField::ALL {
@@ -238,7 +238,12 @@ fn draw_editor_modal(
         Style::default().fg(MUTED),
     )));
 
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        rect,
+    );
 }
 
 fn draw_delete_modal(
@@ -250,15 +255,7 @@ fn draw_delete_modal(
     let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
     frame.render_widget(Clear, rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Dict::delete_profile_title(lang))
-        .border_style(Style::default().fg(ERROR))
-        .title_style(
-            Style::default()
-                .fg(ERROR)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = modal_block(Dict::delete_profile_title(lang), ERROR);
 
     let buttons = Line::from(vec![
         Span::raw("  "),
@@ -269,7 +266,10 @@ fn draw_delete_modal(
 
     let lines = vec![
         Line::from(Dict::delete_profile_confirm(lang, &confirm.name)),
-        Line::from(Dict::delete_profile_warning(lang)),
+        Line::from(Span::styled(
+            Dict::delete_profile_warning(lang),
+            Style::default().fg(WARN),
+        )),
         Line::from(""),
         buttons,
         Line::from(Span::styled(
@@ -278,7 +278,12 @@ fn draw_delete_modal(
         )),
     ];
 
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        rect,
+    );
 }
 
 fn button_span(label: &'static str, focused: bool) -> Span<'static> {

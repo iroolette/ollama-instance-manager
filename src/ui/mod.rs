@@ -21,8 +21,8 @@ use crate::app::{App, Tab};
 use crate::i18n::Dict;
 use crate::monitor::PortState;
 use crate::ui::widgets::{
-    format_bytes, format_mib, format_percent, format_temperature, panel_block, usage_bar, ACCENT,
-    ERROR, MUTED, OK, WARN,
+    format_bytes, format_mib, format_percent, format_temperature, panel_block, styled_usage_line,
+    usage_bar, ACCENT, ERROR, MUTED, OK, TEXT, WARN,
 };
 
 /// Отрисовать весь интерфейс и вернуть координаты кликабельных областей.
@@ -37,7 +37,8 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
 
     let body = chunks[1];
 
-    let tab_buttons = widgets::draw_tabs(frame, chunks[0], app.active_tab, app.config.language);
+    let (tab_buttons, language_rect) =
+        widgets::draw_tabs_with_language(frame, chunks[0], app.active_tab, app.config.language);
 
     let mut extra_buttons = Vec::new();
     match app.active_tab {
@@ -47,15 +48,15 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
         Tab::Monitor => extra_buttons = monitor::draw(frame, body, app),
     }
 
-    let mut command_buttons = widgets::draw_command_bar(
-        frame,
-        chunks[2],
-        app.active_tab,
-        app.config.language,
-    );
+    let mut command_buttons =
+        widgets::draw_command_bar(frame, chunks[2], app.active_tab, app.config.language);
     command_buttons.extend(extra_buttons);
+    command_buttons.push((widgets::CommandButton::ToggleLanguage, language_rect));
 
     // Модальные окна рисуются последними, поверх вкладок и панели команд.
+    if app.profile_modal.is_some() || app.model_modal.is_some() {
+        widgets::dim_background(frame, area);
+    }
     profiles::draw_modal(frame, area, app);
     models::draw_modal(frame, area, app);
 
@@ -109,19 +110,20 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
                     .fg(ACCENT)
                     .add_modifier(Modifier::BOLD),
             )));
-            lines.push(detail(Dict::vram_usage(
-                lang,
-                &usage_bar(usage, 20),
-                &format_mib(gpu.used_vram_mb, lang),
-                &format_mib(gpu.total_vram_mb, lang),
-                usage,
-            )));
             lines.push(detail(Dict::gpu_free_load_temp(
                 lang,
                 &format_mib(gpu.free_vram_mb, lang),
                 &format_percent(gpu.utilization_percent, lang),
                 &format_temperature(gpu.temperature_c, lang),
             )));
+            let vram_text = Dict::vram_usage(
+                lang,
+                &usage_bar(usage, 20),
+                &format_mib(gpu.used_vram_mb, lang),
+                &format_mib(gpu.total_vram_mb, lang),
+                usage,
+            );
+            lines.push(styled_usage_line(format!("  {vram_text}"), 20, usage));
         }
     }
     lines.push(Line::from(""));
@@ -136,7 +138,11 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
             &format_mib(ram.used_mb(), lang),
             usage,
         )));
-        lines.push(detail(format!("[{}] {usage}%", usage_bar(usage, 20))));
+        lines.push(styled_usage_line(
+            format!("  [{}] {usage}%", usage_bar(usage, 20)),
+            20,
+            usage,
+        ));
     } else if let Some(error) = &app.system.ram_error {
         lines.push(Line::from(Span::styled(
             format!("  {}", Dict::no_data_with_error(lang, error)),
@@ -183,7 +189,7 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
                 ),
                 PortState::Busy => (
                     Dict::port_busy_external(lang).to_string(),
-                    Style::default().fg(WARN),
+                    Style::default().fg(ERROR),
                 ),
                 PortState::BusyByInstance => (
                     Dict::port_busy_by_instance(lang).to_string(),
@@ -221,13 +227,14 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
             &format_bytes(disk.used_bytes, lang),
             usage,
         )));
-        lines.push(detail(Dict::disk_bar_info(
+        let disk_text = Dict::disk_bar_info(
             lang,
             &usage_bar(usage, 20),
             usage,
             &format_bytes(disk.available_bytes, lang),
             &format_bytes(disk.total_bytes, lang),
-        )));
+        );
+        lines.push(styled_usage_line(format!("  {disk_text}"), 20, usage));
     } else if let Some(error) = &app.system.disk_error {
         lines.push(Line::from(Span::styled(
             format!("  {}", Dict::no_data_with_error(lang, error)),
@@ -246,5 +253,10 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     }
 
     let block = panel_block(Dict::tab_system(lang));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
 }
