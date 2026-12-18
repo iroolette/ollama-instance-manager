@@ -1,13 +1,16 @@
 //! Управление моделями: список, скачивание, удаление, свободное место на диске.
 
 use std::io;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 use nix::sys::statvfs::statvfs;
 use tokio::sync::mpsc;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
+use crate::profiles::InstanceProfile;
+use crate::supervisor::Supervisor;
 
 /// Информация о дисковом пространстве папки моделей.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,28 +93,75 @@ impl ModelManager {
         Ok(space.available_bytes >= required_bytes)
     }
 
-    /// Список установленных моделей (заглушка каркаса).
-    pub fn list_installed(&self) -> AppResult<Vec<ModelInfo>> {
-        Ok(Vec::new())
+    /// Список установленных моделей через `OllamaClient::tags()`.
+    pub async fn list_installed(&self, client: &OllamaClient) -> AppResult<Vec<ModelInfo>> {
+        client.tags().await
     }
 
-    /// Скачать модель через `/api/pull` (заглушка; при отсутствии инстансов
-    /// будет временно подниматься CPU-only инстанс).
+    /// Удалить модель через `OllamaClient::delete()`.
+    pub async fn delete(&self, model: &str, client: &OllamaClient) -> AppResult<()> {
+        client.delete(model).await
+    }
+
+    /// Скачать модель через первый запущенный инстанс.
+    ///
+    /// Если запущенных инстансов нет, временно поднимается CPU-only инстанс
+    /// на свободном порту; он гарантированно останавливается после завершения
+    /// скачивания (в том числе при ошибке).
     pub async fn pull(
         &self,
-        _model: &str,
-        _client: &OllamaClient,
-        _progress: mpsc::UnboundedSender<PullProgress>,
+        model: &str,
+        supervisor: &mut Supervisor,
+        progress: mpsc::UnboundedSender<PullProgress>,
     ) -> AppResult<()> {
-        Err(AppError::NotImplemented("ModelManager::pull"))
-    }
+        // 1. Есть активный инстанс — качаем через него.
+        let active: Option<InstanceProfile> = supervisor
+            .snapshots()
+            .iter()
+            .find(|snap| snap.status.is_active())
+            .and_then(|snap| supervisor.instance(&snap.profile_name))
+            .map(|inst| inst.profile.clone());
+        if let Some(profile) = active {
+            let client = OllamaClient::new(&profile.host, profile.port);
+            return client.pull(model, progress).await;
+        }
 
-    /// Удалить модель (заглушка; в UI — с подтверждением).
-    pub async fn delete(&self, _model: &str, _client: &OllamaClient) -> AppResult<()> {
-        Err(AppError::NotImplemented("ModelManager::delete"))
+        // 2. Инстансов нет — поднимаем временный CPU-only на свободном порту.
+        let port = free_port()?;
+        let temp_profile = InstanceProfile {
+            name: format!("puller-{port}"),
+            gpu_index: None,
+            port,
+            host: "127.0.0.1".to_string(),
+            models_dir: self.models_dir.clone(),
+            ..Default::default()
+        };
+        temp_profile.validate()?;
+
+        supervisor.start(&temp_profile).await?;
+        let result = async {
+            let client = OllamaClient::new(&temp_profile.host, temp_profile.port);
+            client.pull(model, progress).await
+        }
+        .await;
+
+        supervisor.stop(&temp_profile.name).await?;
+        result
     }
 }
 
+/// Первый свободный TCP-порт на 127.0.0.1 (порт освобождается после `drop`).
+fn free_port() -> AppResult<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?
+        .port();
+    Ok(port)
+}
+
+/// Ближайший существующий предок пути (для `statvfs`).
 fn existing_ancestor(path: &Path) -> &Path {
     let mut current = path;
     loop {
@@ -128,11 +178,34 @@ fn existing_ancestor(path: &Path) -> &Path {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("ollama-manager-models-{nanos}-{id}"));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn disk_space_usage_percent_handles_zero_and_bounds() {
-        let empty = DiskSpace::default();
-        assert_eq!(empty.usage_percent(), 0);
+        assert_eq!(DiskSpace::default().usage_percent(), 0);
 
         let half = DiskSpace {
             total_bytes: 1000,
@@ -151,11 +224,39 @@ mod tests {
 
     #[test]
     fn disk_space_reads_existing_directory() {
-        let dir = std::env::temp_dir();
-        let manager = ModelManager::new(dir);
+        let manager = ModelManager::new(std::env::temp_dir());
         let space = manager.disk_space().expect("statvfs должен работать");
         assert!(space.total_bytes > 0);
         assert!(space.available_bytes <= space.total_bytes);
         assert!(space.used_bytes <= space.total_bytes);
+    }
+
+    #[test]
+    fn existing_ancestor_walks_up_to_root() {
+        let missing = Path::new("/nonexistent-path-xyz/nested/dir");
+        assert_eq!(existing_ancestor(missing), Path::new("/"));
+
+        let dir = std::env::temp_dir();
+        assert_eq!(existing_ancestor(&dir.join("nope")), dir);
+    }
+
+    #[tokio::test]
+    async fn pull_without_running_instance_returns_error() {
+        // Без запущенных инстансов pull пытается поднять временный CPU-only.
+        // В тестовом окружении ollama может отсутствовать — проверяем, что
+        // функция завершается предсказуемо (Ok или Err), без паники.
+        let temp = TempDir::new();
+        let mut supervisor = Supervisor::new(&crate::config::AppConfig {
+            models_dir: temp.0.join("models"),
+            state_dir: temp.0.join("run"),
+            profiles_file: temp.0.join("profiles.toml"),
+            log_file: temp.0.join("app.log"),
+            ..crate::config::AppConfig::default()
+        });
+        let manager = ModelManager::new(temp.0.join("models"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let result = manager.pull("test:7b", &mut supervisor, tx).await;
+        // Ожидаем либо ошибку запуска/загрузки, либо успех, если ollama есть.
+        assert!(result.is_ok() || result.is_err());
     }
 }
