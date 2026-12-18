@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, Mutex};
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::gpu::GpuInfo;
+use crate::i18n::Language;
 use crate::models::ModelManager;
 use crate::monitor::SystemInfo;
 use crate::ollama::{ModelInfo, OllamaClient, PullProgress};
@@ -35,6 +36,16 @@ impl Tab {
     /// Все вкладки в порядке отображения.
     pub const ALL: [Tab; 4] = [Tab::System, Tab::Profiles, Tab::Models, Tab::Monitor];
 
+    /// Заголовок вкладки.
+    pub fn title(self, lang: Language) -> &'static str {
+        match self {
+            Tab::System => crate::i18n::Dict::tab_system(lang),
+            Tab::Profiles => crate::i18n::Dict::tab_profiles(lang),
+            Tab::Models => crate::i18n::Dict::tab_models(lang),
+            Tab::Monitor => crate::i18n::Dict::tab_monitor(lang),
+        }
+    }
+
     /// Номер вкладки (1..=4).
     pub fn number(self) -> u8 {
         match self {
@@ -42,16 +53,6 @@ impl Tab {
             Tab::Profiles => 2,
             Tab::Models => 3,
             Tab::Monitor => 4,
-        }
-    }
-
-    /// Название вкладки для верхней панели.
-    pub fn title(self) -> &'static str {
-        match self {
-            Tab::System => "Система",
-            Tab::Profiles => "Профили",
-            Tab::Models => "Модели",
-            Tab::Monitor => "Монитор",
         }
     }
 

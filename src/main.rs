@@ -11,6 +11,7 @@ mod app;
 mod config;
 mod error;
 mod gpu;
+mod i18n;
 mod models;
 mod monitor;
 mod ollama;

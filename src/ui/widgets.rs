@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
 use crate::app::Tab;
+use crate::i18n::Language;
 
 /// Акцентный цвет заголовков и выбранных элементов (htop/btop-палитра).
 pub const ACCENT: Color = Color::Cyan;
@@ -99,7 +100,7 @@ fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 }
 
 /// Отрисовать верхнюю панель вкладок и вернуть их кликабельные области.
-pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Tab, Rect)> {
+pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab, lang: Language) -> Vec<(Tab, Rect)> {
     let constraints = [Constraint::Ratio(1, 4); 4];
     let chunks = Layout::horizontal(constraints).spacing(1).split(area);
 
@@ -108,7 +109,7 @@ pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Tab, Rect)>
         .enumerate()
         .map(|(idx, tab)| {
             let rect = chunks[idx];
-            let label = format!(" {}:{} ", tab.number(), tab.title());
+            let label = format!(" {}:{} ", tab.number(), tab.title(lang));
             let style = if *tab == active {
                 Style::default()
                     .fg(Color::Black)
@@ -129,7 +130,7 @@ pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Tab, Rect)>
 }
 
 /// Отрисовать нижнюю панель кликабельных команд в стиле htop.
-pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(CommandButton, Rect)> {
+pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab, lang: Language) -> Vec<(CommandButton, Rect)> {
     let constraints = [Constraint::Ratio(1, 5); 5];
     let chunks = Layout::horizontal(constraints).split(area);
 
@@ -137,7 +138,7 @@ pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab) -> Vec<(Comm
 
     for (idx, tab) in Tab::ALL.iter().enumerate() {
         let rect = chunks[idx];
-        let label = format!("F{}/{} {}", tab.number(), tab.number(), tab.title());
+        let label = format!("F{}/{} {}", tab.number(), tab.number(), tab.title(lang));
         let style = if *tab == active {
             Style::default()
                 .fg(Color::Black)

@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
 
     let body = chunks[1];
 
-    let tab_buttons = widgets::draw_tabs(frame, chunks[0], app.active_tab);
+    let tab_buttons = widgets::draw_tabs(frame, chunks[0], app.active_tab, app.config.language);
 
     let mut extra_buttons = Vec::new();
     match app.active_tab {
@@ -46,7 +46,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
         Tab::Monitor => extra_buttons = monitor::draw(frame, body, app),
     }
 
-    let mut command_buttons = widgets::draw_command_bar(frame, chunks[2], app.active_tab);
+    let mut command_buttons = widgets::draw_command_bar(frame, chunks[2], app.active_tab, app.config.language);
     command_buttons.extend(extra_buttons);
 
     // Модальные окна рисуются последними, поверх вкладок и панели команд.

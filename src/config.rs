@@ -6,6 +6,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
+use crate::i18n::Language;
 use crate::profiles::ProfileStore;
 
 /// Настройки приложения `ollama-instance-manager`.
@@ -29,6 +30,8 @@ pub struct AppConfig {
     pub ollama_binary: String,
     /// Хост по умолчанию для `OLLAMA_HOST`.
     pub default_host: String,
+    /// Язык интерфейса (EN/RU).
+    pub language: Language,
 }
 
 impl Default for AppConfig {
@@ -51,6 +54,7 @@ impl Default for AppConfig {
             refresh_interval_ms: 1000,
             ollama_binary: "ollama".to_string(),
             default_host: "127.0.0.1".to_string(),
+            language: Language::default(),
         }
     }
 }
@@ -63,11 +67,13 @@ impl AppConfig {
             .unwrap_or_else(|| PathBuf::from(".ollama-instance-manager/config/config.toml"))
     }
 
-    /// Загрузить конфигурацию; при отсутствии файла вернуть `Default`.
+    /// Загрузить конфигурацию; при отсутствии файла вернуть `Default` с автоопределением языка.
     pub fn load() -> AppResult<Self> {
         let path = Self::config_file_path();
         if !path.exists() {
-            return Ok(Self::default());
+            let mut config = Self::default();
+            config.language = crate::i18n::detect_from_lang();
+            return Ok(config);
         }
         let contents = std::fs::read_to_string(&path)?;
         let config: Self = toml::from_str(&contents)?;
@@ -213,6 +219,7 @@ mod tests {
             refresh_interval_ms: 500,
             ollama_binary: "ollama-test".to_string(),
             default_host: "0.0.0.0".to_string(),
+            language: Language::Ru,
         };
 
         // Сохраняем в кастомный путь
@@ -228,6 +235,7 @@ mod tests {
         assert_eq!(loaded.refresh_interval_ms, 500);
         assert_eq!(loaded.ollama_binary, "ollama-test");
         assert_eq!(loaded.default_host, "0.0.0.0");
+        assert_eq!(loaded.language, Language::Ru);
     }
 
     #[test]
@@ -241,6 +249,7 @@ mod tests {
             refresh_interval_ms: 1000,
             ollama_binary: "ollama".to_string(),
             default_host: "127.0.0.1".to_string(),
+            language: Language::En,
         };
 
         let candidates = config.models_dir_candidates();
