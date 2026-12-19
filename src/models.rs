@@ -249,8 +249,13 @@ impl ModelManager {
             // library/<name>/<tag> → name
             parts[1].to_string()
         } else if parts.len() == 4 {
-            // user/<name>/<tag> или namespace/<name>/<tag> → user/name
-            format!("{}/{}", parts[1], parts[2])
+            // registry/library/<name>/<tag> → name,
+            // registry/<user>/<name>/<tag> → user/name
+            if parts[1] == "library" {
+                parts[2].to_string()
+            } else {
+                format!("{}/{}", parts[1], parts[2])
+            }
         } else if parts.len() == 5 {
             // registry.ollama.ai/library/<name>/<tag> или registry.ollama.ai/<user>/<name>/<tag>
             if parts[1] == "library" {
@@ -267,10 +272,16 @@ impl ModelManager {
         
         let full_name = format!("{}:{}", name, tag);
         
-        // Читаем размер и время модификации манифеста
+        // Читаем реальный размер модели из JSON-манифеста: config + layers.
+        let size = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+            .map(|manifest| manifest_total_size(&manifest))
+            .unwrap_or(0);
+
+        // Читаем время модификации манифеста
         let metadata = std::fs::metadata(path)
             .map_err(|e| AppError::Io(e))?;
-        let size = metadata.len();
         let modified_at = metadata
             .modified()
             .ok()
@@ -338,6 +349,26 @@ impl ModelManager {
         supervisor.stop(&temp_profile.name).await?;
         result
     }
+}
+
+/// Суммарный размер модели по JSON-манифесту: `config.size` + все `layers[].size`.
+fn manifest_total_size(manifest: &serde_json::Value) -> u64 {
+    let mut size = manifest
+        .get("config")
+        .and_then(|config| config.get("size"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    if let Some(layers) = manifest.get("layers").and_then(|value| value.as_array()) {
+        for layer in layers {
+            size = size.saturating_add(
+                layer
+                    .get("size")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0),
+            );
+        }
+    }
+    size
 }
 
 /// Первый свободный TCP-порт на 127.0.0.1 (порт освобождается после `drop`).
@@ -512,6 +543,37 @@ mod tests {
         // Должна быть только одна модель (не скрытая)
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, "model1:latest");
+    }
+
+    #[test]
+    fn list_installed_offline_sums_manifest_layers_and_config_size() {
+        let temp = TempDir::new();
+        let models_dir = temp.0.join("models");
+        let manifests_dir = models_dir.join("manifests");
+        let model_file = manifests_dir
+            .join("registry.ollama.ai")
+            .join("library")
+            .join("qwen3")
+            .join("8b");
+        std::fs::create_dir_all(model_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &model_file,
+            br#"{
+                "config": {"size": 487},
+                "layers": [
+                    {"size": 1000},
+                    {"size": 2000},
+                    {"size": 3000}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let manager = ModelManager::new(models_dir);
+        let models = manager.list_installed_offline().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "qwen3:8b");
+        assert_eq!(models[0].size, 6487);
     }
 
     #[test]

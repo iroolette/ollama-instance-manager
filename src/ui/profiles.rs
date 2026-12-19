@@ -4,7 +4,7 @@
 //! выполняются в `app.rs`.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
@@ -14,9 +14,10 @@ use crate::app::{
 };
 use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
-use crate::ui::theme::{self, ACCENT_BRIGHT, ERROR, MUTED, TEXT, WARN};
+use crate::ui::theme::{self, ACCENT, ACCENT_BRIGHT, ERROR, MUTED, TEXT, WARN};
 use crate::ui::widgets::{
-    modal_block, panel_block, selected_row_style, table_header_style, TableRowsArea,
+    key_badge_span, modal_block, panel_block, selected_row_style, table_header_style,
+    TableRowsArea,
 };
 
 /// Ширина модального окна редактора.
@@ -28,7 +29,8 @@ const DELETE_WIDTH: u16 = 56;
 ///
 /// Возвращает область строк таблицы профилей для обработки кликов мышью.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
-    let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).split(area);
+    let chunks = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(area);
     let rows = draw_list(frame, chunks[0], app);
     draw_details(frame, chunks[1], app);
     rows
@@ -105,11 +107,11 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> 
         rows,
         [
             Constraint::Fill(1),
+            Constraint::Length(3),
             Constraint::Length(5),
-            Constraint::Length(6),
-            Constraint::Length(10),
-            Constraint::Length(10),
-            Constraint::Length(7),
+            Constraint::Length(8),
+            Constraint::Length(8),
+            Constraint::Length(5),
         ],
     )
     .header(header)
@@ -131,7 +133,11 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> 
 
 fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
     let lang = app.config.language;
-    let block = panel_block(Dict::selected_profile_details(lang));
+    let title = match lang {
+        Language::En => "Profile parameters",
+        Language::Ru => "Параметры профиля",
+    };
+    let block = panel_block(title);
 
     let Some(profile) = app.selected_profile() else {
         frame.render_widget(
@@ -146,39 +152,90 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
 
-    let kv = profile
-        .kv_cache_type
-        .map(|value| value.as_env_value())
-        .unwrap_or("—");
+    let gpu = gpu_label(profile);
+    let gpu_color = if profile.gpu_index.is_some() {
+        ACCENT
+    } else {
+        WARN
+    };
+    let kv = profile.kv_cache_type.map(|value| value.as_env_value());
+    let extra_args = if profile.extra_args.is_empty() {
+        None
+    } else {
+        Some(profile.extra_args.join(" "))
+    };
+    let extra_label = match lang {
+        Language::En => "Extra args",
+        Language::Ru => "Доп. аргументы",
+    };
+
     let mut lines = vec![
-        Line::from(Dict::profile_name_gpu(
-            lang,
-            &profile.name,
-            &gpu_label(profile),
-        )),
-        Line::from(format!("OLLAMA_HOST: {}", profile.ollama_host())),
-        Line::from(format!("OLLAMA_MODELS: {}", profile.models_dir.display())),
-        Line::from(format!(
-            "OLLAMA_KV_CACHE_TYPE: {kv} | OLLAMA_FLASH_ATTENTION: {} | OLLAMA_CONTEXT_LENGTH: {}",
-            optional_bool(profile.flash_attention),
-            optional_u32(profile.context_length)
-        )),
-        Line::from(format!(
-            "OLLAMA_NUM_PARALLEL: {} | OLLAMA_MAX_LOADED_MODELS: {} | OLLAMA_KEEP_ALIVE: {}",
-            optional_u32(profile.num_parallel),
-            optional_u32(profile.max_loaded_models),
-            profile.keep_alive.as_deref().unwrap_or("—")
-        )),
-        Line::from(Dict::profile_extra_args(
-            lang,
-            &if profile.extra_args.is_empty() {
-                "—".to_string()
-            } else {
-                profile.extra_args.join(" ")
-            },
-        )),
+        Line::from(vec![
+            Span::styled(
+                "▸ ",
+                Style::default()
+                    .fg(ACCENT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                profile.name.clone(),
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        badge_param_line("CUDA_VISIBLE_DEVICES", &gpu, gpu_color, true),
+        badge_param_line(
+            "OLLAMA_HOST",
+            &profile.ollama_host(),
+            ACCENT_BRIGHT,
+            true,
+        ),
+        text_param_line("OLLAMA_MODELS", &profile.models_dir.display().to_string()),
+        badge_param_line(
+            "OLLAMA_CONTEXT_LENGTH",
+            &optional_u32(profile.context_length),
+            ACCENT,
+            profile.context_length.is_some(),
+        ),
+        badge_param_line(
+            "OLLAMA_KV_CACHE_TYPE",
+            kv.unwrap_or("—"),
+            ACCENT_BRIGHT,
+            kv.is_some(),
+        ),
+        badge_param_line(
+            "OLLAMA_NUM_PARALLEL",
+            &optional_u32(profile.num_parallel),
+            ACCENT,
+            profile.num_parallel.is_some(),
+        ),
+        badge_param_line(
+            "OLLAMA_MAX_LOADED_MODELS",
+            &optional_u32(profile.max_loaded_models),
+            ACCENT,
+            profile.max_loaded_models.is_some(),
+        ),
+        badge_param_line(
+            "OLLAMA_KEEP_ALIVE",
+            profile.keep_alive.as_deref().unwrap_or("—"),
+            ACCENT,
+            profile.keep_alive.is_some(),
+        ),
+        badge_param_line(
+            "OLLAMA_FLASH_ATTENTION",
+            &optional_bool(profile.flash_attention),
+            ACCENT,
+            profile.flash_attention.is_some(),
+        ),
+        badge_param_line(
+            extra_label,
+            extra_args.as_deref().unwrap_or("—"),
+            ACCENT,
+            extra_args.is_some(),
+        ),
     ];
     if let Some(message) = &app.status_message {
+        lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             message.clone(),
             Style::default().fg(WARN),
@@ -191,6 +248,31 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
             .block(block),
         area,
     );
+}
+
+/// Строка параметра `Ключ: [ Значение ]` с цветным бейджем.
+fn badge_param_line(key: &str, value: &str, color: Color, is_set: bool) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        format!("{key}: "),
+        Style::default().fg(MUTED),
+    )];
+    if is_set {
+        spans.push(key_badge_span(value, color));
+    } else {
+        spans.push(Span::styled("—", Style::default().fg(MUTED)));
+    }
+    Line::from(spans)
+}
+
+/// Строка параметра `Ключ: Значение` для длинных значений (пути).
+fn text_param_line(key: &str, value: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{key}: "), Style::default().fg(MUTED)),
+        Span::styled(
+            value.to_string(),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+    ])
 }
 
 fn draw_editor_modal(

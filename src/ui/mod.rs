@@ -12,20 +12,18 @@ pub mod widgets;
 
 pub use widgets::{CommandButton, UiLayout};
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
-use crate::i18n::Dict;
-use crate::monitor::PortState;
-use crate::ui::theme::{
-    active_panel_block, ACCENT, ERROR, MUTED, OK, TEXT, WARN,
-};
+use crate::i18n::{Dict, Language};
+use crate::monitor::{PortState, RamInfo, SystemInfo};
+use crate::ui::theme::{ACCENT, ACCENT_BRIGHT, ERROR, MUTED, OK, TEXT, WARN};
 use crate::ui::widgets::{
-    format_bytes, format_mib, format_percent, format_temperature, styled_usage_line, usage_bar,
+    format_bytes, format_mib, format_temperature, usage_bar_spans, usage_color,
 };
 
 /// Отрисовать весь интерфейс и вернуть координаты кликабельных областей.
@@ -79,197 +77,332 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
     }
 }
 
-/// Заголовок раздела на вкладке «Система».
-fn section(title: &str) -> Line<'static> {
-    Line::from(Span::styled(
-        format!("▸ {title}"),
-        Style::default()
-            .fg(ACCENT)
-            .add_modifier(Modifier::BOLD),
-    ))
-}
-
-/// Строка со значением и отступом.
-fn detail(text: impl Into<String>) -> Line<'static> {
-    Line::from(format!("  {}", text.into()))
-}
-
-/// Вкладка «Система»: диагностика окружения (GPU, RAM, Ollama, порты, диск).
-fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
+/// Вкладка «Система»: двухколоночная сетка карточек (GPU слева, сервисы справа).
+fn draw_system(frame: &mut Frame, area: Rect, app: &App) {
     let lang = app.config.language;
-    let mut lines: Vec<Line<'static>> = vec![
-        Line::from(Span::styled(
-            Dict::system_environment(lang),
-            Style::default().fg(MUTED),
-        )),
-        Line::from(""),
-    ];
+    let columns = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+    draw_system_gpus(frame, columns[0], app, lang);
+    draw_system_status(frame, columns[1], app, lang);
+}
 
-    lines.push(section("NVIDIA GPU"));
+/// Левая колонка: отдельная скруглённая карточка на каждую NVIDIA GPU.
+fn draw_system_gpus(frame: &mut Frame, area: Rect, app: &App, lang: Language) {
     if let Some(error) = &app.gpu_error {
-        lines.push(Line::from(Span::styled(
-            format!("  {}", Dict::nvml_unavailable(lang)),
-            Style::default().fg(WARN),
-        )));
-        lines.push(detail(Dict::reason(lang, error)));
-    } else if app.gpus.is_empty() {
-        lines.push(detail(Dict::no_nvidia_gpu(lang)));
-    } else {
-        for gpu in &app.gpus {
-            let usage = gpu.vram_usage_percent();
-            lines.push(Line::from(Span::styled(
-                format!("  {}", Dict::gpu_info(lang, gpu.index as usize, &gpu.name)),
-                Style::default()
-                    .fg(ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            lines.push(detail(Dict::gpu_free_load_temp(
-                lang,
-                &format_mib(gpu.free_vram_mb, lang),
-                &format_percent(gpu.utilization_percent, lang),
-                &format_temperature(gpu.temperature_c, lang),
-            )));
-            let vram_text = Dict::vram_usage(
-                lang,
-                &usage_bar(usage, 20),
-                &format_mib(gpu.used_vram_mb, lang),
-                &format_mib(gpu.total_vram_mb, lang),
-                usage,
-            );
-            lines.push(styled_usage_line(format!("  {vram_text}"), 20, usage));
-        }
-    }
-    lines.push(Line::from(""));
-
-    lines.push(section("RAM"));
-    if let Some(ram) = &app.system.ram {
-        let usage = ram.usage_percent();
-        lines.push(detail(Dict::ram_info(
-            lang,
-            &format_mib(ram.total_mb(), lang),
-            &format_mib(ram.available_mb(), lang),
-            &format_mib(ram.used_mb(), lang),
-            usage,
-        )));
-        lines.push(styled_usage_line(
-            format!("  [{}] {usage}%", usage_bar(usage, 20)),
-            20,
-            usage,
-        ));
-    } else if let Some(error) = &app.system.ram_error {
-        lines.push(Line::from(Span::styled(
-            format!("  {}", Dict::no_data_with_error(lang, error)),
-            Style::default().fg(ERROR),
-        )));
-    } else {
-        lines.push(detail(Dict::no_data(lang)));
-    }
-    lines.push(Line::from(""));
-
-    lines.push(section("Ollama"));
-    let ollama = &app.system.ollama;
-    match &ollama.binary_path {
-        Some(path) => lines.push(detail(Dict::ollama_binary(
-            lang,
-            &path.display().to_string(),
-        ))),
-        None => lines.push(Line::from(Span::styled(
-            format!("  {}", Dict::ollama_binary_not_found(lang)),
-            Style::default().fg(WARN),
-        ))),
-    }
-    match &ollama.version {
-        Some(version) => lines.push(detail(Dict::ollama_version(lang, version))),
-        None => lines.push(detail(Dict::ollama_version_unknown(lang))),
-    }
-    if let Some(error) = &ollama.error {
-        lines.push(Line::from(Span::styled(
-            format!("  {}", Dict::error(lang, error)),
-            Style::default().fg(ERROR),
-        )));
-    }
-    lines.push(Line::from(""));
-
-    lines.push(section(Dict::ports(lang)));
-    if app.system.ports.is_empty() {
-        lines.push(detail(Dict::no_data(lang)));
-    } else {
-        for port in &app.system.ports {
-            let (state, style) = match &port.state {
-                PortState::Available => (
-                    Dict::port_free(lang).to_string(),
-                    Style::default().fg(OK),
-                ),
-                PortState::Busy => (
-                    Dict::port_busy_external(lang).to_string(),
-                    Style::default().fg(ERROR),
-                ),
-                PortState::BusyByInstance => (
-                    Dict::port_busy_by_instance(lang).to_string(),
-                    Style::default().fg(ACCENT),
-                ),
-                PortState::Error(err) => (
-                    Dict::port_error(lang, err),
-                    Style::default().fg(ERROR),
-                ),
-            };
-            let profiles = if port.profiles.is_empty() {
-                Dict::default_label(lang).to_string()
-            } else {
-                port.profiles.join(", ")
-            };
-            lines.push(Line::from(vec![
-                Span::raw(format!("  {}:{} [{}] — ", port.host, port.port, profiles)),
-                Span::styled(state, style),
-            ]));
-        }
-    }
-    lines.push(Line::from(""));
-
-    lines.push(section(Dict::disk_models(lang)));
-    lines.push(detail(Dict::models_dir(
-        lang,
-        &app.config.models_dir.display().to_string(),
-    )));
-    if let Some(disk) = &app.system.disk {
-        let usage = disk.usage_percent();
-        lines.push(detail(Dict::disk_usage(
-            lang,
-            &format_bytes(disk.total_bytes, lang),
-            &format_bytes(disk.available_bytes, lang),
-            &format_bytes(disk.used_bytes, lang),
-            usage,
-        )));
-        let disk_text = Dict::disk_bar_info(
-            lang,
-            &usage_bar(usage, 20),
-            usage,
-            &format_bytes(disk.available_bytes, lang),
-            &format_bytes(disk.total_bytes, lang),
+        let block = theme::panel_block("NVIDIA GPU");
+        let lines = vec![
+            Line::from(Span::styled(
+                Dict::nvml_unavailable(lang),
+                Style::default().fg(WARN),
+            )),
+            Line::from(Span::styled(
+                Dict::reason(lang, error),
+                Style::default().fg(MUTED),
+            )),
+        ];
+        let chunks = Layout::vertical([Constraint::Length(4)]).split(area);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().fg(TEXT))
+                .block(block),
+            chunks[0],
         );
-        lines.push(styled_usage_line(format!("  {disk_text}"), 20, usage));
-    } else if let Some(error) = &app.system.disk_error {
-        lines.push(Line::from(Span::styled(
-            format!("  {}", Dict::no_data_with_error(lang, error)),
-            Style::default().fg(ERROR),
-        )));
-    } else {
-        lines.push(detail(Dict::no_data(lang)));
+        return;
+    }
+    if app.gpus.is_empty() {
+        let block = theme::panel_block("NVIDIA GPU");
+        let lines = vec![Line::from(Span::styled(
+            Dict::no_nvidia_gpu(lang),
+            Style::default().fg(MUTED),
+        ))];
+        let chunks = Layout::vertical([Constraint::Length(4)]).split(area);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().fg(TEXT))
+                .block(block),
+            chunks[0],
+        );
+        return;
+    }
+
+    let mut constraints: Vec<Constraint> =
+        app.gpus.iter().map(|_| Constraint::Length(5)).collect();
+    if app.status_message.is_some() {
+        constraints.push(Constraint::Length(3));
+    }
+    let chunks = Layout::vertical(constraints).split(area);
+
+    for (index, gpu) in app.gpus.iter().enumerate() {
+        let chunk = chunks[index];
+        let block = theme::panel_block(Dict::gpu_info(lang, gpu.index as usize, &gpu.name));
+        let inner = block.inner(chunk);
+        let bar_width = (inner.width as usize).saturating_sub(13).clamp(8, 32);
+        let usage = gpu.vram_usage_percent();
+        let util = gpu
+            .utilization_percent
+            .map(|value| value.min(100) as u16);
+        let temp_color = match gpu.temperature_c {
+            Some(temp) if temp >= 85 => ERROR,
+            Some(temp) if temp >= 70 => WARN,
+            _ => OK,
+        };
+        let lines = vec![
+            metric_bar_line("VRAM", Some(usage), bar_width),
+            metric_bar_line("LOAD", util, bar_width),
+            Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{} / {}",
+                        format_mib(gpu.used_vram_mb, lang),
+                        format_mib(gpu.total_vram_mb, lang)
+                    ),
+                    Style::default().fg(TEXT),
+                ),
+                Span::styled("  ·  ", Style::default().fg(MUTED)),
+                Span::styled(
+                    format!("{} ", if lang == Language::Ru { "свободно" } else { "free" }),
+                    Style::default().fg(MUTED),
+                ),
+                Span::styled(
+                    format_mib(gpu.free_vram_mb, lang),
+                    Style::default().fg(TEXT),
+                ),
+                Span::styled("  ·  ", Style::default().fg(MUTED)),
+                Span::styled(
+                    format_temperature(gpu.temperature_c, lang),
+                    Style::default()
+                        .fg(temp_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().fg(TEXT))
+                .block(block),
+            chunk,
+        );
     }
 
     if let Some(message) = &app.status_message {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            message.clone(),
-            Style::default().fg(WARN),
-        )));
+        let chunk = chunks[app.gpus.len()];
+        let block = theme::panel_block(Dict::tab_system(lang));
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                message.clone(),
+                Style::default().fg(WARN),
+            ))
+            .style(Style::default().fg(TEXT))
+            .block(block),
+            chunk,
+        );
     }
+}
 
-    let block = active_panel_block(Dict::tab_system(lang));
+/// Правая колонка: карточки RAM, Ollama, порты и диск.
+fn draw_system_status(frame: &mut Frame, area: Rect, app: &App, lang: Language) {
+    let chunks = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(5),
+        Constraint::Min(4),
+        Constraint::Min(5),
+    ])
+    .split(area);
+    draw_ram_card(frame, chunks[0], &app.system, lang);
+    draw_ollama_card(frame, chunks[1], &app.system, lang);
+    draw_ports_card(frame, chunks[2], &app.system, lang);
+    draw_disk_card(frame, chunks[3], &app.config.models_dir, &app.system, lang);
+}
+
+fn draw_ram_card(frame: &mut Frame, area: Rect, system: &SystemInfo, lang: Language) {
+    let block = theme::panel_block("RAM");
+    let bar_width = (block.inner(area).width as usize)
+        .saturating_sub(13)
+        .clamp(8, 32);
+    let lines = if let Some(ram) = &system.ram {
+        ram_lines(ram, lang, bar_width)
+    } else if let Some(error) = &system.ram_error {
+        vec![Line::from(Span::styled(
+            Dict::no_data_with_error(lang, error),
+            Style::default().fg(ERROR),
+        ))]
+    } else {
+        vec![Line::from(Span::styled(
+            Dict::no_data(lang),
+            Style::default().fg(MUTED),
+        ))]
+    };
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().fg(TEXT))
             .block(block),
         area,
     );
+}
+
+fn ram_lines(ram: &RamInfo, lang: Language, bar_width: usize) -> Vec<Line<'static>> {
+    let usage = ram.usage_percent();
+    vec![
+        Line::from(Dict::ram_info(
+            lang,
+            &format_mib(ram.total_mb(), lang),
+            &format_mib(ram.available_mb(), lang),
+            &format_mib(ram.used_mb(), lang),
+            usage,
+        )),
+        metric_bar_line("USE", Some(usage), bar_width),
+    ]
+}
+
+fn draw_ollama_card(frame: &mut Frame, area: Rect, system: &SystemInfo, lang: Language) {
+    let block = theme::panel_block("Ollama");
+    let ollama = &system.ollama;
+    let mut lines = Vec::new();
+    match &ollama.binary_path {
+        Some(path) => lines.push(Line::from(Dict::ollama_binary(
+            lang,
+            &path.display().to_string(),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            Dict::ollama_binary_not_found(lang),
+            Style::default().fg(WARN),
+        ))),
+    }
+    match &ollama.version {
+        Some(version) => lines.push(Line::from(Span::styled(
+            Dict::ollama_version(lang, version),
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            Dict::ollama_version_unknown(lang),
+            Style::default().fg(MUTED),
+        ))),
+    }
+    if let Some(error) = &ollama.error {
+        lines.push(Line::from(Span::styled(
+            Dict::error(lang, error),
+            Style::default().fg(ERROR),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
+}
+
+fn draw_ports_card(frame: &mut Frame, area: Rect, system: &SystemInfo, lang: Language) {
+    let block = theme::panel_block(Dict::ports(lang));
+    let lines: Vec<Line<'static>> = if system.ports.is_empty() {
+        vec![Line::from(Span::styled(
+            Dict::no_data(lang),
+            Style::default().fg(MUTED),
+        ))]
+    } else {
+        system
+            .ports
+            .iter()
+            .map(|port| {
+                let (state, color) = match &port.state {
+                    PortState::Available => (Dict::port_free(lang).to_string(), OK),
+                    PortState::Busy => (Dict::port_busy_external(lang).to_string(), ERROR),
+                    PortState::BusyByInstance => {
+                        (Dict::port_busy_by_instance(lang).to_string(), ACCENT)
+                    }
+                    PortState::Error(err) => (Dict::port_error(lang, err), ERROR),
+                };
+                let profiles = if port.profiles.is_empty() {
+                    Dict::default_label(lang).to_string()
+                } else {
+                    port.profiles.join(", ")
+                };
+                Line::from(vec![
+                    Span::styled(
+                        "● ",
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{}:{} [{}]", port.host, port.port, profiles),
+                        Style::default().fg(TEXT),
+                    ),
+                    Span::styled(format!(" — {state}"), Style::default().fg(color)),
+                ])
+            })
+            .collect()
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
+}
+
+fn draw_disk_card(
+    frame: &mut Frame,
+    area: Rect,
+    models_dir: &std::path::Path,
+    system: &SystemInfo,
+    lang: Language,
+) {
+    let block = theme::panel_block(Dict::disk_models(lang));
+    let bar_width = (block.inner(area).width as usize)
+        .saturating_sub(13)
+        .clamp(8, 32);
+    let mut lines = vec![Line::from(Dict::models_dir(
+        lang,
+        &models_dir.display().to_string(),
+    ))];
+    if let Some(disk) = &system.disk {
+        let usage = disk.usage_percent();
+        lines.push(Line::from(Dict::disk_usage(
+            lang,
+            &format_bytes(disk.total_bytes, lang),
+            &format_bytes(disk.available_bytes, lang),
+            &format_bytes(disk.used_bytes, lang),
+            usage,
+        )));
+        lines.push(metric_bar_line("DISK", Some(usage), bar_width));
+    } else if let Some(error) = &system.disk_error {
+        lines.push(Line::from(Span::styled(
+            Dict::no_data_with_error(lang, error),
+            Style::default().fg(ERROR),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            Dict::no_data(lang),
+            Style::default().fg(MUTED),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT))
+            .block(block),
+        area,
+    );
+}
+
+/// Крупная цветная шкала с подписью и процентом (либо `n/a`).
+fn metric_bar_line(label: &str, percent: Option<u16>, bar_width: usize) -> Line<'static> {
+    let value = percent.unwrap_or(0).min(100);
+    let color = usage_color(value);
+    let mut spans = vec![Span::styled(
+        format!("{label:<5} "),
+        Style::default().fg(MUTED),
+    )];
+    spans.extend(usage_bar_spans(value, bar_width));
+    match percent {
+        Some(percent) => spans.push(Span::styled(
+            format!(" {:>3}%", percent.min(100)),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )),
+        None => spans.push(Span::styled(
+            " n/a",
+            Style::default().fg(MUTED),
+        )),
+    }
+    Line::from(spans)
 }

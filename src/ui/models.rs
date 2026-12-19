@@ -196,11 +196,16 @@ fn model_row(model: &ModelInfo, selected: bool, lang: Language) -> Row<'static> 
         Style::default()
     };
     Row::new(vec![
-        Cell::from(model.name.clone()),
+        Cell::from(display_model_name(&model.name).to_string()),
         Cell::from(format_model_size(model.size, lang)),
         Cell::from(format_modified(model.modified_at.as_deref())),
     ])
     .style(style)
+}
+
+/// Имя модели для отображения: стандартные модели без префикса `library/`.
+fn display_model_name(name: &str) -> &str {
+    name.strip_prefix("library/").unwrap_or(name)
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
@@ -220,7 +225,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ))
     } else if let Some(model) = app.selected_model() {
         Line::from(Span::styled(
-            Dict::selected_model(lang, &model.name),
+            Dict::selected_model(lang, display_model_name(&model.name)),
             Style::default().fg(MUTED),
         ))
     } else {
@@ -443,17 +448,49 @@ fn format_modified(value: Option<&str>) -> String {
     let Some(value) = value else {
         return "—".to_string();
     };
-    let compact = value
-        .trim_end_matches('Z')
-        .replacen('T', " ", 1)
-        .chars()
-        .take(19)
-        .collect::<String>();
-    if compact.is_empty() {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "—".to_string();
+    }
+    // Офлайн-сканирование хранит Unix-таймстемп в секундах.
+    if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        if let Ok(seconds) = trimmed.parse::<i64>() {
+            return format_unix_utc(seconds);
+        }
+    }
+    // ISO-строка Ollama: `2026-12-18T10:00:00Z` → `2026-12-18 10:00`.
+    let compact = trimmed.trim_end_matches('Z').replacen('T', " ", 1);
+    let short = compact.chars().take(16).collect::<String>();
+    if short.is_empty() {
         "—".to_string()
     } else {
-        compact
+        short
     }
+}
+
+/// Перевести Unix-таймстемп (секунды) в UTC-дату `YYYY-MM-DD HH:MM`.
+fn format_unix_utc(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let time = seconds.rem_euclid(86_400);
+    let hours = time / 3_600;
+    let minutes = (time % 3_600) / 60;
+
+    // Гражданский календарь из дней от 1970-01-01 (алгоритм Говарда Хиннанта).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}"
+    )
 }
 
 #[cfg(test)]
@@ -520,7 +557,19 @@ mod tests {
         assert_eq!(format_modified(None), "—");
         assert_eq!(
             format_modified(Some("2026-12-18T10:00:00Z")),
-            "2026-12-18 10:00:00"
+            "2026-12-18 10:00"
         );
+        assert_eq!(format_modified(Some("0")), "1970-01-01 00:00");
+        assert_eq!(
+            format_modified(Some("1700000000")),
+            "2023-11-14 22:13"
+        );
+    }
+
+    #[test]
+    fn standard_library_prefix_is_hidden_in_display_name() {
+        assert_eq!(display_model_name("library/qwen3:8b"), "qwen3:8b");
+        assert_eq!(display_model_name("myuser/mymodel:v1"), "myuser/mymodel:v1");
+        assert_eq!(display_model_name("qwen3:8b"), "qwen3:8b");
     }
 }

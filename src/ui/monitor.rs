@@ -5,9 +5,9 @@
 //! логов выбранного инстанса снизу. Возвращает кликабельные области кнопок.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Padding, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::app::App;
@@ -39,11 +39,22 @@ pub fn draw(
         app.gpus.len() as u16
     };
     let resources_height = (gpu_lines.saturating_add(3)).clamp(4, 9);
+    let profile_rows = app.profile_names().len() as u16;
+    // Таблица инстансов показывает по строке на профиль (минимум 5 строк),
+    // а всё оставшееся место снизу отдаётся панели логов.
+    let desired_instances = profile_rows.max(5).saturating_add(3);
+    let max_instances = area
+        .height
+        .saturating_sub(resources_height)
+        .saturating_sub(3)
+        .saturating_sub(3)
+        .max(5);
+    let instances_height = desired_instances.min(max_instances).max(5);
     let chunks = Layout::vertical([
         Constraint::Length(resources_height),
-        Constraint::Min(5),
+        Constraint::Length(instances_height),
         Constraint::Length(3),
-        Constraint::Length(10),
+        Constraint::Min(3),
     ])
     .split(area);
 
@@ -243,7 +254,11 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsA
 }
 
 fn draw_actions(frame: &mut Frame, area: Rect, lang: Language) -> Vec<(CommandButton, Rect)> {
-    let block = panel_block(Dict::actions_panel(lang));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::BORDER))
+        .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -309,7 +324,18 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
         Some(name) => Dict::logs_title(lang, &name, scroll),
         None => Dict::logs_title_no_profile(lang).to_string(),
     };
-    let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
+    let empty = all_lines.is_empty();
+    let text: Vec<Line> = lines
+        .iter()
+        .map(|line| {
+            let style = if empty {
+                Style::default().fg(MUTED)
+            } else {
+                log_line_style(line)
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
     let block = panel_block(title);
     frame.render_widget(
         Paragraph::new(text)
@@ -317,6 +343,22 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
             .block(block),
         area,
     );
+}
+
+/// Цвет строки лога по смыслу сообщения.
+fn log_line_style(line: &str) -> Style {
+    let lower = line.to_lowercase();
+    if line.contains("ERR") || lower.contains("error") || lower.contains("failed") {
+        Style::default().fg(Color::Red)
+    } else if line.contains("WARN") || lower.contains("warning") {
+        Style::default().fg(Color::Yellow)
+    } else if lower.contains("prompt processing") || lower.contains("cached") {
+        Style::default().fg(Color::LightCyan)
+    } else if line.contains("[GIN]") {
+        Style::default().fg(Color::Gray)
+    } else {
+        Style::default().fg(TEXT)
+    }
 }
 
 #[cfg(test)]
@@ -363,6 +405,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn log_lines_are_colored_by_severity_and_kind() {
+        assert_eq!(
+            log_line_style("level=ERROR msg=\"failed to load\"").fg,
+            Some(Color::Red)
+        );
+        assert_eq!(log_line_style("ERR something broke").fg, Some(Color::Red));
+        assert_eq!(
+            log_line_style("WARN slow inference").fg,
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            log_line_style("prompt processing completed, cached tokens=128").fg,
+            Some(Color::LightCyan)
+        );
+        assert_eq!(
+            log_line_style("[GIN] 2026/12/18 - 10:00:00 | 200 | GET /api/tags").fg,
+            Some(Color::Gray)
+        );
+        assert_eq!(log_line_style("plain message").fg, Some(TEXT));
     }
 
     #[test]
