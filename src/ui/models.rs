@@ -6,7 +6,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, ModelsModal};
@@ -15,8 +15,8 @@ use crate::models::{is_models_dir_writable, ModelsDirSource, ModelsDirStatus};
 use crate::ollama::{ModelInfo, PullProgress};
 use crate::ui::widgets::{
     format_bytes, key_badge_span, modal_block, panel_block, selected_row_style,
-    styled_usage_line, table_header_style, usage_bar, usage_bar_spans, ACCENT, ERROR, MUTED, OK,
-    TEXT, WARN,
+    styled_usage_line, table_header_style, usage_bar, usage_bar_spans, TableRowsArea, ACCENT,
+    ERROR, MUTED, OK, TEXT, WARN,
 };
 
 /// Ширина модального окна скачивания.
@@ -25,7 +25,9 @@ const PULL_WIDTH: u16 = 84;
 const DELETE_WIDTH: u16 = 58;
 
 /// Отрисовать экран вкладки «Модели».
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+///
+/// Возвращает область строк таблицы моделей для обработки кликов мышью.
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let chunks = Layout::vertical([
         Constraint::Length(5),
         Constraint::Min(5),
@@ -33,8 +35,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .split(area);
     draw_disk(frame, chunks[0], app);
-    draw_list(frame, chunks[1], app);
+    let rows = draw_list(frame, chunks[1], app);
     draw_footer(frame, chunks[2], app);
+    rows
 }
 
 /// Отрисовать модальное окно вкладки «Модели» поверх остального интерфейса.
@@ -125,7 +128,7 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
     let block = panel_block(Dict::models_header(lang));
 
@@ -143,7 +146,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 .block(block),
             area,
         );
-        return;
+        return None;
     }
 
     let rows: Vec<Row> = app
@@ -159,6 +162,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         Dict::table_modified(lang),
     ])
     .style(table_header_style());
+    // Заголовок состоит из одной строки (Row::height по умолчанию равен 1).
+    let header_height = 1;
+    let inner = block.inner(area);
     let table = Table::new(
         rows,
         [
@@ -171,7 +177,16 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     .column_spacing(1)
     .style(Style::default().fg(TEXT))
     .block(block);
-    frame.render_widget(table, area);
+    let mut state = TableState::default()
+        .with_offset(app.model_table_offset)
+        .with_selected(Some(app.model_selected));
+    frame.render_stateful_widget(table, area, &mut state);
+    Some(TableRowsArea::new(
+        inner,
+        header_height,
+        state.offset(),
+        app.models.len(),
+    ))
 }
 
 fn model_row(model: &ModelInfo, selected: bool, lang: Language) -> Row<'static> {
@@ -478,7 +493,9 @@ mod tests {
             let backend = TestBackend::new(80, 12);
             let mut terminal = Terminal::new(backend).unwrap();
             terminal
-                .draw(|frame| draw_list(frame, frame.area(), &app))
+                .draw(|frame| {
+                    draw_list(frame, frame.area(), &app);
+                })
                 .unwrap();
             let rendered = terminal
                 .backend()

@@ -7,7 +7,7 @@
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::app::App;
@@ -17,16 +17,21 @@ use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
 use crate::ui::widgets::{
     format_mib, format_percent, format_temperature, key_label_line, panel_block,
-    selected_row_style, split_key_label, styled_usage_line, table_header_style, usage_bar, ERROR,
-    MUTED, OK, TEXT, WARN,
+    selected_row_style, split_key_label, styled_usage_line, table_header_style, usage_bar,
+    TableRowsArea, ERROR, MUTED, OK, TEXT, WARN,
 };
 use crate::ui::CommandButton;
 
 /// Отрисовать экран вкладки «Монитор».
 ///
 /// Возвращает кликабельные области кнопок действий (Запустить/Остановить/
-/// Перезапустить) для добавления в [`crate::ui::UiLayout`].
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Vec<(CommandButton, Rect)> {
+/// Перезапустить) для добавления в [`crate::ui::UiLayout`] и область строк
+/// таблицы инстансов для обработки кликов мышью.
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+) -> (Vec<(CommandButton, Rect)>, Option<TableRowsArea>) {
     let lang = app.config.language;
     let gpu_lines = if app.gpu_error.is_some() || app.gpus.is_empty() {
         1u16
@@ -50,10 +55,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Vec<(CommandButton, Rec
         app.system.ram.as_ref(),
         lang,
     );
-    draw_instances(frame, chunks[1], app);
+    let rows = draw_instances(frame, chunks[1], app);
     let buttons = draw_actions(frame, chunks[2], lang);
     draw_logs(frame, chunks[3], app);
-    buttons
+    (buttons, rows)
 }
 
 fn draw_resources(
@@ -122,7 +127,7 @@ fn draw_resources(
     );
 }
 
-fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_instances(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
     let header = Row::new(vec![
         Cell::from(Dict::table_profile_col(lang)),
@@ -212,12 +217,29 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) {
         Constraint::Length(8),
         Constraint::Fill(3),
     ];
+    // Заголовок состоит из одной строки (Row::height по умолчанию равен 1).
+    let header_height = 1;
+    let block = panel_block(Dict::instances_panel(lang));
+    let inner = block.inner(area);
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
         .style(Style::default().fg(TEXT))
-        .block(panel_block(Dict::instances_panel(lang)));
-    frame.render_widget(table, area);
+        .block(block);
+    if names.is_empty() {
+        frame.render_widget(table, area);
+        return None;
+    }
+    let mut state = TableState::default()
+        .with_offset(app.monitor_table_offset)
+        .with_selected(Some(app.monitor_selected));
+    frame.render_stateful_widget(table, area, &mut state);
+    Some(TableRowsArea::new(
+        inner,
+        header_height,
+        state.offset(),
+        names.len(),
+    ))
 }
 
 fn draw_actions(frame: &mut Frame, area: Rect, lang: Language) -> Vec<(CommandButton, Rect)> {
@@ -324,7 +346,9 @@ mod tests {
             let backend = TestBackend::new(80, 12);
             let mut terminal = Terminal::new(backend).unwrap();
             terminal
-                .draw(|frame| draw_instances(frame, frame.area(), &app))
+                .draw(|frame| {
+                    draw_instances(frame, frame.area(), &app);
+                })
                 .unwrap();
             let rendered = terminal
                 .backend()

@@ -6,7 +6,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::app::{
@@ -15,7 +15,8 @@ use crate::app::{
 use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
 use crate::ui::widgets::{
-    modal_block, panel_block, selected_row_style, table_header_style, ERROR, MUTED, TEXT, WARN,
+    modal_block, panel_block, selected_row_style, table_header_style, TableRowsArea, ERROR, MUTED,
+    TEXT, WARN,
 };
 
 /// Ширина модального окна редактора.
@@ -24,10 +25,13 @@ const EDITOR_WIDTH: u16 = 82;
 const DELETE_WIDTH: u16 = 56;
 
 /// Отрисовать экран вкладки «Профили».
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+///
+/// Возвращает область строк таблицы профилей для обработки кликов мышью.
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).split(area);
-    draw_list(frame, chunks[0], app);
+    let rows = draw_list(frame, chunks[0], app);
     draw_details(frame, chunks[1], app);
+    rows
 }
 
 /// Отрисовать модальное окно вкладки «Профили» поверх остального интерфейса.
@@ -40,7 +44,7 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
     let block = panel_block(Dict::profiles_header(lang));
 
@@ -56,7 +60,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         .style(Style::default().fg(TEXT))
         .block(block);
         frame.render_widget(paragraph, area);
-        return;
+        return None;
     }
 
     let rows: Vec<Row> = names
@@ -93,6 +97,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         Dict::table_flash(lang),
     ])
     .style(table_header_style());
+    // Заголовок состоит из одной строки (Row::height по умолчанию равен 1).
+    let header_height = 1;
+    let inner = block.inner(area);
 
     let table = Table::new(
         rows,
@@ -110,7 +117,16 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     .style(Style::default().fg(TEXT))
     .block(block);
 
-    frame.render_widget(table, area);
+    let mut state = TableState::default()
+        .with_offset(app.profile_table_offset)
+        .with_selected(Some(app.profile_selected));
+    frame.render_stateful_widget(table, area, &mut state);
+    Some(TableRowsArea::new(
+        inner,
+        header_height,
+        state.offset(),
+        names.len(),
+    ))
 }
 
 fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
@@ -362,7 +378,9 @@ mod tests {
             let backend = TestBackend::new(80, 12);
             let mut terminal = Terminal::new(backend).unwrap();
             terminal
-                .draw(|frame| draw_list(frame, frame.area(), &app))
+                .draw(|frame| {
+                    draw_list(frame, frame.area(), &app);
+                })
                 .unwrap();
             let rendered = terminal
                 .backend()

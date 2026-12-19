@@ -176,6 +176,49 @@ pub enum CommandButton {
     MonitorRestart,
 }
 
+/// Видимая область строк таблицы для обработки кликов мышью.
+///
+/// Хранит координаты строк данных (после рамки блока и строки заголовка)
+/// вместе с текущим смещением прокрутки `TableState::offset()` и общим числом
+/// строк, чтобы клик по координатам терминала можно было перевести в индекс.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableRowsArea {
+    /// Область видимых строк данных (без рамки и заголовка).
+    pub area: Rect,
+    /// Индекс первой видимой строки (`TableState::offset`).
+    pub offset: usize,
+    /// Общее число строк в таблице.
+    pub len: usize,
+}
+
+impl TableRowsArea {
+    /// Построить область строк по внутренней области таблицы.
+    ///
+    /// `inner` — результат `Block::inner` для блока таблицы, `header_height` —
+    /// высота строки заголовка таблицы, `offset` — `TableState::offset()`.
+    pub fn new(inner: Rect, header_height: u16, offset: usize, len: usize) -> Self {
+        let area = Rect {
+            x: inner.x,
+            y: inner.y.saturating_add(header_height),
+            width: inner.width,
+            height: inner.height.saturating_sub(header_height),
+        };
+        Self { area, offset, len }
+    }
+
+    /// Индекс строки данных под координатами терминала с учётом прокрутки.
+    ///
+    /// Возвращает `None`, если клик пришёлся на рамку, заголовок, пустое место
+    /// под последней строкой или за пределами области таблицы.
+    pub fn index_at(&self, column: u16, row: u16) -> Option<usize> {
+        if !rect_contains(self.area, column, row) {
+            return None;
+        }
+        let index = self.offset + usize::from(row - self.area.y);
+        (index < self.len).then_some(index)
+    }
+}
+
 /// Координаты кликабельных областей, собранные при последней отрисовке.
 #[derive(Debug, Clone, Default)]
 pub struct UiLayout {
@@ -183,6 +226,12 @@ pub struct UiLayout {
     pub tab_buttons: Vec<(Tab, Rect)>,
     /// Области кнопок нижней панели команд.
     pub command_buttons: Vec<(CommandButton, Rect)>,
+    /// Строки таблицы вкладки «Профили».
+    pub profile_table: Option<TableRowsArea>,
+    /// Строки таблицы вкладки «Модели».
+    pub models_table: Option<TableRowsArea>,
+    /// Строки таблицы вкладки «Монитор».
+    pub monitor_table: Option<TableRowsArea>,
 }
 
 impl UiLayout {
@@ -546,6 +595,7 @@ mod tests {
         let layout = UiLayout {
             tab_buttons: vec![(Tab::Profiles, Rect::new(10, 0, 20, 3))],
             command_buttons: vec![(CommandButton::Quit, Rect::new(80, 23, 10, 1))],
+            ..Default::default()
         };
 
         assert_eq!(layout.hit(15, 1), Some(CommandButton::Tab(Tab::Profiles)));
@@ -554,5 +604,61 @@ mod tests {
         // Правая/нижняя границы не включены в область.
         assert_eq!(layout.hit(30, 0), None);
         assert_eq!(layout.hit(80, 24), None);
+    }
+
+    #[test]
+    fn table_rows_area_excludes_border_and_header() {
+        // Внутренняя область блока с рамкой и горизонтальным padding.
+        let outer = Rect::new(0, 0, 40, 12);
+        let inner = panel_block("table").inner(outer);
+        let rows = TableRowsArea::new(inner, 1, 0, 5);
+        let expected_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+        assert_eq!(rows.area, expected_area);
+
+        // Первая строка данных сразу под заголовком.
+        assert_eq!(rows.index_at(expected_area.x, expected_area.y), Some(0));
+        assert_eq!(
+            rows.index_at(
+                expected_area.x + expected_area.width - 1,
+                expected_area.y + 1,
+            ),
+            Some(1)
+        );
+        // Клик по рамке, заголовку и за пределами области строк игнорируется.
+        assert_eq!(rows.index_at(0, 0), None);
+        assert_eq!(rows.index_at(inner.x, inner.y), None);
+        assert_eq!(
+            rows.index_at(expected_area.x + expected_area.width, expected_area.y),
+            None
+        );
+        assert_eq!(
+            rows.index_at(
+                expected_area.x,
+                expected_area.y + expected_area.height,
+            ),
+            None
+        );
+        // Строки сверх общего числа данных не выбираются.
+        assert_eq!(rows.index_at(expected_area.x, expected_area.y + 5), None);
+    }
+
+    #[test]
+    fn table_rows_area_accounts_for_scroll_offset() {
+        let inner = Rect::new(2, 3, 30, 6);
+        let rows = TableRowsArea::new(inner, 1, 3, 10);
+        let area = rows.area;
+        assert_eq!(area, Rect::new(2, 4, 30, 5));
+
+        // При offset = 3 верхняя видимая строка имеет индекс 3, а не 0.
+        assert_eq!(rows.index_at(2, 4), Some(3));
+        assert_eq!(rows.index_at(10, 5), Some(4));
+        assert_eq!(rows.index_at(31, 8), Some(7));
+        // Заголовок над областью строк не выбирается.
+        assert_eq!(rows.index_at(2, 3), None);
+        // Нижняя граница данных: offset 3 + 5 строк = 8, строка 9 не видна.
+        let tall = TableRowsArea::new(Rect::new(0, 0, 10, 10), 1, 3, 5);
+        assert_eq!(tall.index_at(0, 1), Some(3));
+        assert_eq!(tall.index_at(0, 2), Some(4));
+        assert_eq!(tall.index_at(0, 3), None);
     }
 }

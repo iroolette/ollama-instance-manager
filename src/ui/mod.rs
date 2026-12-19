@@ -41,11 +41,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
         widgets::draw_tabs_with_language(frame, chunks[0], app.active_tab, app.config.language);
 
     let mut extra_buttons = Vec::new();
+    let mut profile_table = None;
+    let mut models_table = None;
+    let mut monitor_table = None;
     match app.active_tab {
         Tab::System => draw_system(frame, body, app),
-        Tab::Profiles => profiles::draw(frame, body, app),
-        Tab::Models => models::draw(frame, body, app),
-        Tab::Monitor => extra_buttons = monitor::draw(frame, body, app),
+        Tab::Profiles => profile_table = profiles::draw(frame, body, app),
+        Tab::Models => models_table = models::draw(frame, body, app),
+        Tab::Monitor => {
+            let (buttons, rows) = monitor::draw(frame, body, app);
+            extra_buttons = buttons;
+            monitor_table = rows;
+        }
     }
 
     let mut command_buttons =
@@ -63,6 +70,9 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
     UiLayout {
         tab_buttons,
         command_buttons,
+        profile_table,
+        models_table,
+        monitor_table,
     }
 }
 

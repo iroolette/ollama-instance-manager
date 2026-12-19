@@ -561,6 +561,12 @@ pub struct App {
     pub logs: BTreeMap<String, Vec<String>>,
     /// Сообщение для пользователя (ошибки фоновых задач и т.п.).
     pub status_message: Option<String>,
+    /// Смещение прокрутки таблицы профилей (`TableState::offset()`).
+    pub profile_table_offset: usize,
+    /// Смещение прокрутки таблицы моделей (`TableState::offset()`).
+    pub model_table_offset: usize,
+    /// Смещение прокрутки таблицы инстансов на вкладке «Монитор».
+    pub monitor_table_offset: usize,
     /// Кликабельные области последней отрисовки.
     pub layout: UiLayout,
     /// Отправитель сообщений для фоновых задач, запускаемых по действию.
@@ -612,6 +618,9 @@ impl App {
             model_manager,
             logs: BTreeMap::new(),
             status_message,
+            profile_table_offset: 0,
+            model_table_offset: 0,
+            monitor_table_offset: 0,
             layout: UiLayout::default(),
             tx,
             config_path_override: None,
@@ -668,7 +677,19 @@ impl App {
     }
 
     /// Обновить координаты кликабельных областей после отрисовки.
+    ///
+    /// Запоминает смещения прокрутки таблиц, чтобы сохранять позицию
+    /// `TableState::offset()` между кадрами и не допускать скачков после клика.
     pub fn update_layout(&mut self, layout: UiLayout) {
+        if let Some(rows) = layout.profile_table {
+            self.profile_table_offset = rows.offset;
+        }
+        if let Some(rows) = layout.models_table {
+            self.model_table_offset = rows.offset;
+        }
+        if let Some(rows) = layout.monitor_table {
+            self.monitor_table_offset = rows.offset;
+        }
         self.layout = layout;
     }
 
@@ -1081,7 +1102,7 @@ impl App {
         self.model_modal = Some(modal);
     }
 
-    /// Обработать событие мыши: клик по вкладке или кнопке нижней панели.
+    /// Обработать событие мыши: клик по вкладке, кнопке или строке таблицы.
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
         if self.profile_modal.is_some() || self.model_modal.is_some() {
             return;
@@ -1091,6 +1112,25 @@ impl App {
         }
         if let Some(command) = self.layout.hit(mouse.column, mouse.row) {
             self.handle_command(command);
+            return;
+        }
+        let rows = match self.active_tab {
+            Tab::Profiles => self.layout.profile_table,
+            Tab::Models => self.layout.models_table,
+            Tab::Monitor => self.layout.monitor_table,
+            Tab::System => None,
+        };
+        let Some(index) = rows.and_then(|rows| rows.index_at(mouse.column, mouse.row)) else {
+            return;
+        };
+        match self.active_tab {
+            Tab::Profiles => self.profile_selected = index,
+            Tab::Models => self.model_selected = index,
+            Tab::Monitor => {
+                self.monitor_selected = index;
+                self.monitor_log_scroll = 0;
+            }
+            Tab::System => {}
         }
     }
 
@@ -1850,7 +1890,11 @@ fn spawn_supervisor_watcher(
 mod tests {
     use super::*;
     use crate::config::test_support::TempDir;
+    use crate::ui::widgets::TableRowsArea;
     use crossterm::event::{KeyCode, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+    use ratatui::Terminal;
     use std::fs;
 
     /// Создать `App` с изолированными во временном каталоге конфигом и профилями.
@@ -1871,6 +1915,15 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn left_click(column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
     }
 
     #[test]
@@ -2358,6 +2411,128 @@ mod tests {
         app.on_key(key(KeyCode::Down));
         assert_eq!(app.monitor_selected, 0);
         assert_eq!(app.monitor_log_scroll, 0);
+    }
+
+    #[test]
+    fn mouse_click_selects_table_rows_with_scroll_and_ignores_header_and_borders() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = temp_app(&temp, tx);
+
+        // Внутренняя область: заголовок на y=4, строки данных с y=5.
+        let inner = Rect::new(1, 4, 40, 6);
+
+        // Профили: клик по заголовку и рамке игнорируется, по строке — выбирает.
+        app.active_tab = Tab::Profiles;
+        app.profile_selected = 0;
+        app.layout.profile_table = Some(TableRowsArea::new(inner, 1, 0, 3));
+        app.on_mouse(left_click(1, 4));
+        assert_eq!(app.profile_selected, 0);
+        app.on_mouse(left_click(0, 5));
+        assert_eq!(app.profile_selected, 0);
+        app.on_mouse(left_click(1, 6));
+        assert_eq!(app.profile_selected, 1);
+
+        // Модели: учитывается смещение прокрутки TableState::offset().
+        app.active_tab = Tab::Models;
+        app.layout.models_table = Some(TableRowsArea::new(inner, 1, 2, 5));
+        app.on_mouse(left_click(2, 5));
+        assert_eq!(app.model_selected, 2);
+        app.on_mouse(left_click(2, 7));
+        assert_eq!(app.model_selected, 4);
+        // Ниже последней строки данных выбор не меняется.
+        app.on_mouse(left_click(2, 8));
+        assert_eq!(app.model_selected, 4);
+
+        // Монитор: клик выбирает строку и сбрасывает прокрутку логов.
+        app.active_tab = Tab::Monitor;
+        app.monitor_selected = 0;
+        app.monitor_log_scroll = 15;
+        app.layout.monitor_table = Some(TableRowsArea::new(inner, 1, 1, 4));
+        app.on_mouse(left_click(2, 5));
+        assert_eq!(app.monitor_selected, 1);
+        assert_eq!(app.monitor_log_scroll, 0);
+
+        // При открытом модальном окне клики по таблице не обрабатываются.
+        app.model_modal = Some(ModelsModal::Pull(ModelPullInput::default()));
+        app.on_mouse(left_click(2, 6));
+        assert_eq!(app.monitor_selected, 1);
+    }
+
+    #[test]
+    fn update_layout_persists_table_scroll_offsets() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = temp_app(&temp, tx);
+        let rows = TableRowsArea::new(Rect::new(0, 1, 10, 5), 1, 4, 20);
+        app.update_layout(UiLayout {
+            profile_table: Some(rows),
+            ..Default::default()
+        });
+        assert_eq!(app.profile_table_offset, 4);
+        assert_eq!(app.model_table_offset, 0);
+        assert_eq!(app.monitor_table_offset, 0);
+        assert_eq!(app.layout.profile_table, Some(rows));
+    }
+
+    #[test]
+    fn ui_draw_exposes_table_rows_area_on_all_three_tabs() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = temp_app(&temp, tx);
+        app.models.push(ModelInfo {
+            name: "alpha:1b".to_string(),
+            size: 0,
+            modified_at: None,
+            digest: None,
+        });
+
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        for tab in [Tab::Profiles, Tab::Models, Tab::Monitor] {
+            app.active_tab = tab;
+            let mut layout = UiLayout::default();
+            terminal
+                .draw(|frame| {
+                    layout = ui::draw(frame, &app);
+                })
+                .unwrap();
+            let rows = match tab {
+                Tab::Profiles => layout.profile_table,
+                Tab::Models => layout.models_table,
+                Tab::Monitor => layout.monitor_table,
+                Tab::System => unreachable!("вкладка «Система» не имеет таблицы"),
+            }
+            .unwrap_or_else(|| panic!("нет области строк таблицы для {tab:?}"));
+            assert!(rows.area.height > 0, "пустая область строк для {tab:?}");
+            assert_eq!(rows.len, 1);
+            // Клик по первой видимой строке даёт индекс 0.
+            assert_eq!(rows.index_at(rows.area.x, rows.area.y), Some(0));
+            // Клик по заголовку (строкой выше области данных) не выбирает строку.
+            assert_eq!(rows.index_at(rows.area.x, rows.area.y - 1), None);
+        }
+    }
+
+    #[test]
+    fn right_mouse_click_does_not_select_table_row() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = temp_app(&temp, tx);
+        app.active_tab = Tab::Profiles;
+        app.profile_selected = 0;
+        app.layout.profile_table = Some(TableRowsArea::new(
+            Rect::new(1, 4, 40, 6),
+            1,
+            0,
+            3,
+        ));
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: 1,
+            row: 6,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.profile_selected, 0);
     }
 
     #[test]
