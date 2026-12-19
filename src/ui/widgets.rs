@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 use ratatui::Frame;
 
-use crate::app::Tab;
+use crate::app::{ProfileField, Tab};
 use crate::i18n::{Dict, Language};
 use crate::ui::theme::{
     self, ACCENT, ACCENT_BRIGHT, ACCENT_SECONDARY, BORDER, ERROR, MUTED, OK, SELECTION_BG, TEXT,
@@ -181,6 +181,10 @@ pub struct UiLayout {
     pub command_buttons: Vec<(CommandButton, Rect)>,
     /// Строки таблицы вкладки «Профили».
     pub profile_table: Option<TableRowsArea>,
+    /// Область правой карточки параметров профиля.
+    pub profile_details: Option<Rect>,
+    /// Кликабельные области полей правой карточки параметров профиля.
+    pub profile_fields: Vec<(ProfileField, Rect)>,
     /// Строки таблицы вкладки «Модели».
     pub models_table: Option<TableRowsArea>,
     /// Строки таблицы вкладки «Монитор».
@@ -201,6 +205,20 @@ impl UiLayout {
             }
         }
         None
+    }
+
+    /// Попадает ли клик в правую карточку параметров профиля.
+    pub fn profile_details_contains(&self, column: u16, row: u16) -> bool {
+        self.profile_details
+            .map(|rect| rect_contains(rect, column, row))
+            .unwrap_or(false)
+    }
+
+    /// Найти поле правой карточки параметров профиля под координатами клика.
+    pub fn profile_field_at(&self, column: u16, row: u16) -> Option<ProfileField> {
+        self.profile_fields
+            .iter()
+            .find_map(|(field, rect)| rect_contains(*rect, column, row).then_some(*field))
     }
 }
 

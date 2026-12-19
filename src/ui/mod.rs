@@ -43,11 +43,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
 
     let mut extra_buttons = Vec::new();
     let mut profile_table = None;
+    let mut profile_details = None;
+    let mut profile_fields = Vec::new();
     let mut models_table = None;
     let mut monitor_table = None;
     match app.active_tab {
         Tab::System => draw_system(frame, body, app),
-        Tab::Profiles => profile_table = profiles::draw(frame, body, app),
+        Tab::Profiles => {
+            let regions = profiles::draw(frame, body, app);
+            profile_table = regions.table;
+            profile_details = regions.details;
+            profile_fields = regions.fields;
+        }
         Tab::Models => models_table = models::draw(frame, body, app),
         Tab::Monitor => {
             let (buttons, rows) = monitor::draw(frame, body, app);
@@ -72,6 +79,8 @@ pub fn draw(frame: &mut Frame, app: &App) -> UiLayout {
         tab_buttons,
         command_buttons,
         profile_table,
+        profile_details,
+        profile_fields,
         models_table,
         monitor_table,
     }
@@ -201,11 +210,23 @@ fn draw_system_gpus(frame: &mut Frame, area: Rect, app: &App, lang: Language) {
 
 /// Правая колонка: карточки RAM, Ollama, порты и диск.
 fn draw_system_status(frame: &mut Frame, area: Rect, app: &App, lang: Language) {
+    // RAM — доминирующая карточка колонки; порты подстраиваются под число
+    // строк, чтобы под списком не оставалось пустого «провала», а диск
+    // заполняет оставшуюся высоту до низа колонки.
+    let fixed_height = 6u16 + 5u16;
+    let disk_min = 5u16;
+    let max_ports_height = area
+        .height
+        .saturating_sub(fixed_height + disk_min)
+        .max(3);
+    let ports_height = ((app.system.ports.len().max(1) as u16) + 2)
+        .clamp(3, 6)
+        .min(max_ports_height);
     let chunks = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(6),
         Constraint::Length(5),
-        Constraint::Min(4),
-        Constraint::Min(5),
+        Constraint::Length(ports_height),
+        Constraint::Min(disk_min),
     ])
     .split(area);
     draw_ram_card(frame, chunks[0], &app.system, lang);
@@ -217,8 +238,8 @@ fn draw_system_status(frame: &mut Frame, area: Rect, app: &App, lang: Language) 
 fn draw_ram_card(frame: &mut Frame, area: Rect, system: &SystemInfo, lang: Language) {
     let block = theme::panel_block("RAM");
     let bar_width = (block.inner(area).width as usize)
-        .saturating_sub(13)
-        .clamp(8, 32);
+        .saturating_sub(11)
+        .max(8);
     let lines = if let Some(ram) = &system.ram {
         ram_lines(ram, lang, bar_width)
     } else if let Some(error) = &system.ram_error {
@@ -242,15 +263,37 @@ fn draw_ram_card(frame: &mut Frame, area: Rect, system: &SystemInfo, lang: Langu
 
 fn ram_lines(ram: &RamInfo, lang: Language, bar_width: usize) -> Vec<Line<'static>> {
     let usage = ram.usage_percent();
+    let total = format_mib(ram.total_mb(), lang);
+    let available = format_mib(ram.available_mb(), lang);
+    let used = format_mib(ram.used_mb(), lang);
+    let (total_label, used_label, available_label) = match lang {
+        Language::En => ("Total", "Used", "Available"),
+        Language::Ru => ("Всего", "Занято", "Доступно"),
+    };
+    let usage_color = usage_color(usage);
     vec![
-        Line::from(Dict::ram_info(
-            lang,
-            &format_mib(ram.total_mb(), lang),
-            &format_mib(ram.available_mb(), lang),
-            &format_mib(ram.used_mb(), lang),
-            usage,
-        )),
-        metric_bar_line("USE", Some(usage), bar_width),
+        Line::from(vec![
+            Span::styled(format!("{total_label}: "), Style::default().fg(MUTED)),
+            Span::styled(total, Style::default().fg(TEXT)),
+        ]),
+        metric_bar_line("RAM", Some(usage), bar_width),
+        Line::from(vec![
+            Span::styled(format!("{used_label}: "), Style::default().fg(MUTED)),
+            Span::styled(used, Style::default().fg(TEXT)),
+            Span::styled(
+                format!(" ({usage}%)"),
+                Style::default()
+                    .fg(usage_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!("{available_label}: "),
+                Style::default().fg(MUTED),
+            ),
+            Span::styled(available, Style::default().fg(ACCENT_BRIGHT)),
+        ]),
     ]
 }
 

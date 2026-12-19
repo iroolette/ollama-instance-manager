@@ -4,7 +4,7 @@
 //! выполняются в `app.rs`.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
@@ -16,8 +16,7 @@ use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
 use crate::ui::theme::{self, ACCENT, ACCENT_BRIGHT, ERROR, MUTED, TEXT, WARN};
 use crate::ui::widgets::{
-    key_badge_span, modal_block, panel_block, selected_row_style, table_header_style,
-    TableRowsArea,
+    modal_block, panel_block, selected_row_style, table_header_style, TableRowsArea,
 };
 
 /// Ширина модального окна редактора.
@@ -25,15 +24,29 @@ const EDITOR_WIDTH: u16 = 82;
 /// Ширина модального окна подтверждения удаления.
 const DELETE_WIDTH: u16 = 56;
 
+/// Кликабельные области вкладки «Профили», собранные при отрисовке.
+pub struct ProfileRegions {
+    /// Строки таблицы профилей.
+    pub table: Option<TableRowsArea>,
+    /// Область правой карточки параметров.
+    pub details: Option<Rect>,
+    /// Области полей правой карточки.
+    pub fields: Vec<(ProfileField, Rect)>,
+}
+
 /// Отрисовать экран вкладки «Профили».
 ///
-/// Возвращает область строк таблицы профилей для обработки кликов мышью.
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
+/// Возвращает область строк таблицы и кликабельные области правой панели.
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) -> ProfileRegions {
     let chunks = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
         .split(area);
-    let rows = draw_list(frame, chunks[0], app);
-    draw_details(frame, chunks[1], app);
-    rows
+    let table = draw_list(frame, chunks[0], app);
+    let (details, fields) = draw_details(frame, chunks[1], app);
+    ProfileRegions {
+        table,
+        details,
+        fields,
+    }
 }
 
 /// Отрисовать модальное окно вкладки «Профили» поверх остального интерфейса.
@@ -48,7 +61,11 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
-    let block = theme::active_panel_block(Dict::profiles_header(lang));
+    let block = if app.profile_panel_focused {
+        panel_block(Dict::profiles_header(lang))
+    } else {
+        theme::active_panel_block(Dict::profiles_header(lang))
+    };
 
     let names = app.profile_names();
     if names.is_empty() {
@@ -131,13 +148,17 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> 
     ))
 }
 
-fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_details(frame: &mut Frame, area: Rect, app: &App) -> (Option<Rect>, Vec<(ProfileField, Rect)>) {
     let lang = app.config.language;
     let title = match lang {
         Language::En => "Profile parameters",
         Language::Ru => "Параметры профиля",
     };
-    let block = panel_block(title);
+    let block = if app.profile_panel_focused {
+        theme::active_panel_block(title)
+    } else {
+        panel_block(title)
+    };
 
     let Some(profile) = app.selected_profile() else {
         frame.render_widget(
@@ -149,92 +170,73 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
             .block(block),
             area,
         );
-        return;
+        return (Some(area), Vec::new());
     };
 
-    let gpu = gpu_label(profile);
-    let gpu_color = if profile.gpu_index.is_some() {
-        ACCENT
-    } else {
-        WARN
+    let inner = block.inner(area);
+    let values = match &app.profile_inline {
+        Some(editor) => editor.values.clone(),
+        None => ProfileEditor::for_edit(profile).values,
     };
-    let kv = profile.kv_cache_type.map(|value| value.as_env_value());
-    let extra_args = if profile.extra_args.is_empty() {
-        None
-    } else {
-        Some(profile.extra_args.join(" "))
-    };
-    let extra_label = match lang {
-        Language::En => "Extra args",
-        Language::Ru => "Доп. аргументы",
-    };
+    let mut lines = Vec::with_capacity(ProfileField::ALL.len() + 4);
+    let mut fields = Vec::new();
 
-    let mut lines = vec![
-        Line::from(vec![
+    for (index, field) in ProfileField::ALL.iter().enumerate() {
+        let selected = app.profile_panel_focused && index == app.profile_field_index;
+        let editing = selected && app.profile_editing;
+        let raw = values.get(index).map(String::as_str).unwrap_or("");
+        let has_value = !raw.trim().is_empty();
+
+        let marker_style = if selected {
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(MUTED)
+        };
+        let value_style = if selected {
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(ACCENT)
+        };
+
+        let mut spans = vec![
+            Span::styled(if selected { "▸ " } else { "  " }, marker_style),
             Span::styled(
-                "▸ ",
-                Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .add_modifier(Modifier::BOLD),
+                format!("{}: ", field.panel_key(lang)),
+                Style::default().fg(MUTED),
             ),
-            Span::styled(
-                profile.name.clone(),
-                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(""),
-        badge_param_line("CUDA_VISIBLE_DEVICES", &gpu, gpu_color, true),
-        badge_param_line(
-            "OLLAMA_HOST",
-            &profile.ollama_host(),
-            ACCENT_BRIGHT,
-            true,
-        ),
-        text_param_line("OLLAMA_MODELS", &profile.models_dir.display().to_string()),
-        badge_param_line(
-            "OLLAMA_CONTEXT_LENGTH",
-            &optional_u32(profile.context_length),
-            ACCENT,
-            profile.context_length.is_some(),
-        ),
-        badge_param_line(
-            "OLLAMA_KV_CACHE_TYPE",
-            kv.unwrap_or("—"),
-            ACCENT_BRIGHT,
-            kv.is_some(),
-        ),
-        badge_param_line(
-            "OLLAMA_NUM_PARALLEL",
-            &optional_u32(profile.num_parallel),
-            ACCENT,
-            profile.num_parallel.is_some(),
-        ),
-        badge_param_line(
-            "OLLAMA_MAX_LOADED_MODELS",
-            &optional_u32(profile.max_loaded_models),
-            ACCENT,
-            profile.max_loaded_models.is_some(),
-        ),
-        badge_param_line(
-            "OLLAMA_KEEP_ALIVE",
-            profile.keep_alive.as_deref().unwrap_or("—"),
-            ACCENT,
-            profile.keep_alive.is_some(),
-        ),
-        badge_param_line(
-            "OLLAMA_FLASH_ATTENTION",
-            &optional_bool(profile.flash_attention),
-            ACCENT,
-            profile.flash_attention.is_some(),
-        ),
-        badge_param_line(
-            extra_label,
-            extra_args.as_deref().unwrap_or("—"),
-            ACCENT,
-            extra_args.is_some(),
-        ),
-    ];
-    if let Some(message) = &app.status_message {
+        ];
+        if editing {
+            spans.push(Span::styled(format!("{raw}▏"), value_style));
+        } else if has_value {
+            spans.push(Span::styled(raw.to_string(), value_style));
+        } else {
+            spans.push(Span::styled("—", Style::default().fg(MUTED)));
+        }
+        lines.push(Line::from(spans));
+
+        if (index as u16) < inner.height {
+            fields.push((
+                *field,
+                Rect::new(inner.x, inner.y.saturating_add(index as u16), inner.width, 1),
+            ));
+        }
+    }
+
+    if let Some(error) = app
+        .profile_inline
+        .as_ref()
+        .and_then(|editor| editor.error.as_deref())
+    {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            error.to_string(),
+            Style::default().fg(ERROR),
+        )));
+    } else if let Some(message) = &app.status_message {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             message.clone(),
@@ -242,37 +244,23 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &App) {
         )));
     }
 
+    let hint = match lang {
+        Language::En => "↑/↓ — field · Enter — edit · ← — list",
+        Language::Ru => "↑/↓ — поле · Enter — правка · ← — список",
+    };
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        hint,
+        Style::default().fg(MUTED),
+    )));
+
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().fg(TEXT))
             .block(block),
         area,
     );
-}
-
-/// Строка параметра `Ключ: [ Значение ]` с цветным бейджем.
-fn badge_param_line(key: &str, value: &str, color: Color, is_set: bool) -> Line<'static> {
-    let mut spans = vec![Span::styled(
-        format!("{key}: "),
-        Style::default().fg(MUTED),
-    )];
-    if is_set {
-        spans.push(key_badge_span(value, color));
-    } else {
-        spans.push(Span::styled("—", Style::default().fg(MUTED)));
-    }
-    Line::from(spans)
-}
-
-/// Строка параметра `Ключ: Значение` для длинных значений (пути).
-fn text_param_line(key: &str, value: &str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{key}: "), Style::default().fg(MUTED)),
-        Span::styled(
-            value.to_string(),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ),
-    ])
+    (Some(area), fields)
 }
 
 fn draw_editor_modal(

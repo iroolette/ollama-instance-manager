@@ -103,15 +103,15 @@ impl ProfileField {
     pub const ALL: [ProfileField; 12] = [
         Self::Name,
         Self::Gpu,
-        Self::Port,
         Self::Host,
+        Self::Port,
         Self::ModelsDir,
         Self::ContextLength,
+        Self::KvCacheType,
         Self::NumParallel,
         Self::MaxLoadedModels,
         Self::KeepAlive,
         Self::FlashAttention,
-        Self::KvCacheType,
         Self::ExtraArgs,
     ];
 
@@ -130,6 +130,30 @@ impl ProfileField {
             Self::FlashAttention => Dict::field_flash_attention(lang),
             Self::KvCacheType => Dict::field_kv_cache_type(lang),
             Self::ExtraArgs => Dict::field_extra_args(lang),
+        }
+    }
+
+    /// Короткий ключ поля в правой панели вкладки «Профили».
+    pub fn panel_key(self, lang: Language) -> &'static str {
+        match self {
+            Self::Name => match lang {
+                Language::En => "Name",
+                Language::Ru => "Имя",
+            },
+            Self::Gpu => "CUDA_VISIBLE_DEVICES",
+            Self::Host => "OLLAMA_HOST",
+            Self::Port => Dict::table_port(lang),
+            Self::ModelsDir => "OLLAMA_MODELS",
+            Self::ContextLength => "OLLAMA_CONTEXT_LENGTH",
+            Self::KvCacheType => "OLLAMA_KV_CACHE_TYPE",
+            Self::NumParallel => "OLLAMA_NUM_PARALLEL",
+            Self::MaxLoadedModels => "OLLAMA_MAX_LOADED_MODELS",
+            Self::KeepAlive => "OLLAMA_KEEP_ALIVE",
+            Self::FlashAttention => "OLLAMA_FLASH_ATTENTION",
+            Self::ExtraArgs => match lang {
+                Language::En => "Extra args",
+                Language::Ru => "Доп. аргументы",
+            },
         }
     }
 
@@ -539,6 +563,14 @@ pub struct App {
     pub profiles: ProfileStore,
     /// Индекс выбранного профиля в списке.
     pub profile_selected: usize,
+    /// Фокус на правой панели параметров профиля (иначе — на списке профилей).
+    pub profile_panel_focused: bool,
+    /// Индекс выбранного поля в правой панели параметров.
+    pub profile_field_index: usize,
+    /// Активно ли inline-редактирование поля правой панели.
+    pub profile_editing: bool,
+    /// Временные значения полей выбранного профиля для inline-редактирования.
+    pub profile_inline: Option<ProfileEditor>,
     /// Индекс выбранного профиля на вкладке «Монитор».
     pub monitor_selected: usize,
     /// Прокрутка логов выбранного инстанса (строк от конца).
@@ -607,6 +639,10 @@ impl App {
             supervisor,
             profiles,
             profile_selected: 0,
+            profile_panel_focused: false,
+            profile_field_index: 0,
+            profile_editing: false,
+            profile_inline: None,
             monitor_selected: 0,
             monitor_log_scroll: 0,
             profile_modal: None,
@@ -702,9 +738,10 @@ impl App {
         }
     }
 
-    /// Открыто ли модальное окно с текстовым вводом.
+    /// Открыто ли модальное окно с текстовым вводом или идёт inline-ввод.
     fn is_text_input_modal_open(&self) -> bool {
-        matches!(self.profile_modal, Some(ProfileModal::Editor(_)))
+        self.profile_editing
+            || matches!(self.profile_modal, Some(ProfileModal::Editor(_)))
             || matches!(
                 self.model_modal,
                 Some(ModelsModal::Pull(_) | ModelsModal::ModelsDir(_))
@@ -769,10 +806,14 @@ impl App {
 
     /// Обработать нажатие клавиши.
     ///
-    /// Пока открыто модальное окно, все клавиши (включая `q` и `1`-`4`)
-    /// направляются в него: глобальные хоткеи и выход не срабатывают.
-    /// Переключение языка доступно везде, кроме модальных окон текстового ввода.
+    /// Пока открыто модальное окно или активно inline-редактирование поля
+    /// профиля, все клавиши (включая `q`, `L/L` и `1`-`4`) направляются в
+    /// текстовый ввод: глобальные хоткеи и выход не срабатывают.
     pub fn on_key(&mut self, key: KeyEvent) {
+        if self.profile_editing {
+            self.on_profile_inline_edit_key(key);
+            return;
+        }
         if self.is_language_toggle_key(key.code) {
             self.toggle_language();
             return;
@@ -784,6 +825,13 @@ impl App {
         }
         if self.model_modal.is_some() {
             self.on_models_modal_key(key);
+            return;
+        }
+
+        if self.active_tab == Tab::Profiles
+            && self.profile_panel_focused
+            && self.on_profile_panel_key(key)
+        {
             return;
         }
 
@@ -804,11 +852,23 @@ impl App {
             KeyCode::Char('4') | KeyCode::F(4) => self.select_tab(Tab::Monitor),
             KeyCode::Tab => self.active_tab = self.active_tab.next(),
             KeyCode::BackTab => self.active_tab = self.active_tab.previous(),
+            KeyCode::Right if self.active_tab == Tab::Profiles => {
+                self.focus_profile_panel(None);
+            }
             KeyCode::Up if self.active_tab == Tab::Profiles => self.select_previous_profile(),
             KeyCode::Down if self.active_tab == Tab::Profiles => self.select_next_profile(),
-            KeyCode::Char('n') if self.active_tab == Tab::Profiles => self.open_create_editor(),
-            KeyCode::Char('e') | KeyCode::Enter if self.active_tab == Tab::Profiles => {
-                self.open_edit_editor();
+            KeyCode::Char('n') if self.active_tab == Tab::Profiles => {
+                self.create_profile_inline();
+            }
+            KeyCode::Char('e') if self.active_tab == Tab::Profiles => {
+                if self.profile_panel_focused {
+                    self.start_profile_field_edit();
+                } else {
+                    self.focus_profile_panel(None);
+                }
+            }
+            KeyCode::Enter if self.active_tab == Tab::Profiles => {
+                self.focus_profile_panel(None);
             }
             KeyCode::Char('d') | KeyCode::Delete if self.active_tab == Tab::Profiles => {
                 self.open_delete_confirm();
@@ -890,6 +950,161 @@ impl App {
         }
 
         self.profile_modal = Some(modal);
+    }
+
+    /// Обработать клавишу при фокусе на правой панели параметров профиля.
+    ///
+    /// Возвращает `true`, если клавиша обработана навигацией/редактированием
+    /// полей и не должна попадать в глобальные хоткеи.
+    fn on_profile_panel_key(&mut self, key: KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Up => {
+                self.move_profile_field(-1);
+                true
+            }
+            KeyCode::Down => {
+                self.move_profile_field(1);
+                true
+            }
+            KeyCode::Left => {
+                self.focus_profile_list();
+                true
+            }
+            KeyCode::Right => true,
+            KeyCode::Enter => {
+                self.start_profile_field_edit();
+                true
+            }
+            KeyCode::Char(' ')
+                if self.selected_profile_field() == Some(ProfileField::FlashAttention) =>
+            {
+                self.toggle_flash_attention_inline();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Обработать клавишу во время inline-редактирования поля профиля.
+    fn on_profile_inline_edit_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter | KeyCode::Esc => self.finish_profile_field_edit(),
+            KeyCode::Backspace => {
+                if let Some(editor) = &mut self.profile_inline {
+                    editor.backspace();
+                }
+            }
+            KeyCode::Char(ch) => {
+                if let Some(editor) = &mut self.profile_inline {
+                    editor.insert_char(ch);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Перевести фокус на правую панель параметров выбранного профиля.
+    fn focus_profile_panel(&mut self, field: Option<ProfileField>) {
+        let Some(profile) = self.selected_profile().cloned() else {
+            return;
+        };
+        self.profile_panel_focused = true;
+        self.profile_editing = false;
+        if let Some(field) = field {
+            self.profile_field_index = ProfileField::ALL
+                .iter()
+                .position(|item| *item == field)
+                .unwrap_or(0);
+        }
+        self.profile_field_index = self
+            .profile_field_index
+            .min(ProfileField::ALL.len().saturating_sub(1));
+        let mut editor = ProfileEditor::for_edit(&profile);
+        editor.focus = self.profile_field_index;
+        self.profile_inline = Some(editor);
+    }
+
+    /// Перевести фокус обратно на список профилей.
+    fn focus_profile_list(&mut self) {
+        self.profile_panel_focused = false;
+        self.profile_editing = false;
+        self.profile_inline = None;
+    }
+
+    /// Выбранное поле правой панели.
+    fn selected_profile_field(&self) -> Option<ProfileField> {
+        ProfileField::ALL.get(self.profile_field_index).copied()
+    }
+
+    /// Переместить выбор поля правой панели по кругу.
+    fn move_profile_field(&mut self, delta: isize) {
+        let len = ProfileField::ALL.len() as isize;
+        let current = self.profile_field_index as isize;
+        self.profile_field_index = (current + delta).rem_euclid(len) as usize;
+        if let Some(editor) = &mut self.profile_inline {
+            editor.focus = self.profile_field_index;
+        }
+    }
+
+    /// Начать inline-редактирование выбранного поля.
+    fn start_profile_field_edit(&mut self) {
+        if self.profile_inline.is_none() {
+            self.focus_profile_panel(None);
+        }
+        if let Some(editor) = &mut self.profile_inline {
+            editor.focus = self.profile_field_index;
+            editor.error = None;
+            self.profile_editing = true;
+        }
+    }
+
+    /// Переключить булево `OLLAMA_FLASH_ATTENTION` и начать его правку.
+    fn toggle_flash_attention_inline(&mut self) {
+        if self.profile_inline.is_none() {
+            self.focus_profile_panel(Some(ProfileField::FlashAttention));
+        }
+        if let Some(editor) = &mut self.profile_inline {
+            editor.focus = self.profile_field_index;
+            let current = editor
+                .value(ProfileField::FlashAttention)
+                .trim()
+                .to_ascii_lowercase();
+            let next = match current.as_str() {
+                "true" | "1" | "yes" | "on" => "false",
+                _ => "true",
+            };
+            editor.set_value(ProfileField::FlashAttention, next);
+            self.profile_editing = true;
+        }
+    }
+
+    /// Завершить inline-редактирование и сразу сохранить профиль в `profiles.toml`.
+    fn finish_profile_field_edit(&mut self) {
+        if !self.profile_editing {
+            return;
+        }
+        let Some(editor) = self.profile_inline.clone() else {
+            self.profile_editing = false;
+            return;
+        };
+        match self.apply_editor(&editor) {
+            Ok(()) => {
+                self.profile_editing = false;
+                if let Some(profile) = self.selected_profile().cloned() {
+                    let mut next = ProfileEditor::for_edit(&profile);
+                    next.focus = self.profile_field_index;
+                    self.profile_inline = Some(next);
+                } else {
+                    self.profile_inline = None;
+                }
+            }
+            Err(err) => {
+                let message = error_detail(&err);
+                if let Some(inline) = &mut self.profile_inline {
+                    inline.error = Some(message);
+                }
+            }
+        }
     }
 
     /// Открыть модальное окно ввода пути к папке моделей.
@@ -1110,9 +1325,28 @@ impl App {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
+        if self.profile_editing {
+            self.finish_profile_field_edit();
+            if self.profile_editing {
+                return;
+            }
+        }
         if let Some(command) = self.layout.hit(mouse.column, mouse.row) {
             self.handle_command(command);
             return;
+        }
+        if self.active_tab == Tab::Profiles {
+            if let Some(field) = self.layout.profile_field_at(mouse.column, mouse.row) {
+                self.focus_profile_panel(Some(field));
+                return;
+            }
+            if self
+                .layout
+                .profile_details_contains(mouse.column, mouse.row)
+            {
+                self.focus_profile_panel(None);
+                return;
+            }
         }
         let rows = match self.active_tab {
             Tab::Profiles => self.layout.profile_table,
@@ -1124,7 +1358,10 @@ impl App {
             return;
         };
         match self.active_tab {
-            Tab::Profiles => self.profile_selected = index,
+            Tab::Profiles => {
+                self.profile_selected = index;
+                self.focus_profile_list();
+            }
             Tab::Models => self.model_selected = index,
             Tab::Monitor => {
                 self.monitor_selected = index;
@@ -1423,6 +1660,7 @@ impl App {
         let len = self.profiles.profiles.len();
         if len > 0 {
             self.profile_selected = (self.profile_selected + len - 1) % len;
+            self.reset_profile_inline();
         }
     }
 
@@ -1431,7 +1669,15 @@ impl App {
         let len = self.profiles.profiles.len();
         if len > 0 {
             self.profile_selected = (self.profile_selected + 1) % len;
+            self.reset_profile_inline();
         }
+    }
+
+    /// Сбросить inline-состояние правой панели при смене выбранного профиля.
+    fn reset_profile_inline(&mut self) {
+        self.profile_inline = None;
+        self.profile_editing = false;
+        self.profile_field_index = 0;
     }
 
     /// Выбрать предыдущий профиль на вкладке «Монитор» (циклически).
@@ -1543,8 +1789,9 @@ impl App {
         });
     }
 
-    /// Открыть модальное окно создания профиля.
-    fn open_create_editor(&mut self) {
+    /// Создать шаблонный профиль, сохранить его и сразу открыть поля для правки.
+    fn create_profile_inline(&mut self) {
+        let lang = self.config.language;
         let template = InstanceProfile {
             name: self.next_profile_name(),
             gpu_index: None,
@@ -1553,20 +1800,30 @@ impl App {
             models_dir: self.config.models_dir.clone(),
             ..Default::default()
         };
-        self.profile_modal = Some(ProfileModal::Editor(ProfileEditor::for_create(&template)));
-    }
-
-    /// Открыть модальное окно редактирования выбранного профиля.
-    fn open_edit_editor(&mut self) {
-        let lang = self.config.language;
-        match self.selected_profile().cloned() {
-            Some(profile) => {
-                self.profile_modal = Some(ProfileModal::Editor(ProfileEditor::for_edit(&profile)));
-            }
-            None => {
-                self.status_message = Some(Dict::no_profiles_to_edit(lang).to_string());
-            }
+        let name = template.name.clone();
+        if let Err(err) = self.profiles.upsert(template.clone()) {
+            self.status_message = Some(Dict::error(lang, &error_detail(&err)));
+            return;
         }
+        self.save_profiles();
+        self.refresh_ports();
+        if let Some(index) = self
+            .profile_names()
+            .iter()
+            .position(|item| item == &name)
+        {
+            self.profile_selected = index;
+        }
+        self.clamp_profile_selection();
+        self.profile_panel_focused = true;
+        self.profile_editing = true;
+        self.profile_field_index = ProfileField::ALL
+            .iter()
+            .position(|field| *field == ProfileField::Name)
+            .unwrap_or(0);
+        let mut editor = ProfileEditor::for_edit(&template);
+        editor.focus = self.profile_field_index;
+        self.profile_inline = Some(editor);
     }
 
     /// Открыть подтверждение удаления выбранного профиля.
@@ -1673,6 +1930,8 @@ impl App {
     fn delete_profile(&mut self, name: &str) {
         self.profiles.remove(name);
         self.clamp_profile_selection();
+        self.profile_panel_focused = false;
+        self.reset_profile_inline();
         self.save_profiles();
         self.refresh_ports();
     }
@@ -1977,29 +2236,35 @@ mod tests {
     }
 
     #[test]
-    fn modal_editor_captures_letters_and_global_hotkeys() {
+    fn inline_editor_captures_letters_and_global_hotkeys() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
-        assert!(matches!(app.profile_modal, Some(ProfileModal::Editor(_))));
+        assert!(app.profile_panel_focused);
+        assert!(app.profile_editing);
+        assert!(app.profile_inline.is_some());
+        assert!(app.profile_modal.is_none());
 
         // Буквы и цифры-хоткеи попадают в поле, а не в глобальные действия.
         app.on_key(key(KeyCode::Char('q')));
         app.on_key(key(KeyCode::Char('1')));
         app.on_key(key(KeyCode::Char('2')));
+        app.on_key(key(KeyCode::Char('L')));
         assert!(!app.should_quit);
         assert_eq!(app.active_tab, Tab::Profiles);
 
-        let Some(ProfileModal::Editor(editor)) = &app.profile_modal else {
-            panic!("редактор должен остаться открытым");
+        let Some(editor) = &app.profile_inline else {
+            panic!("inline-редактор должен остаться активным");
         };
-        assert!(editor.value(ProfileField::Name).ends_with("q12"));
+        assert!(editor.value(ProfileField::Name).ends_with("q12L"));
 
+        // Esc завершает правку и сохраняет профиль, но не выходит из приложения.
         app.on_key(key(KeyCode::Esc));
-        assert!(app.profile_modal.is_none());
+        assert!(!app.profile_editing);
+        assert!(app.profile_panel_focused);
         assert!(!app.should_quit);
     }
 
@@ -2151,18 +2416,23 @@ mod tests {
     }
 
     #[test]
-    fn profile_editor_creates_updates_and_deletes_profiles() {
+    fn inline_profile_editor_creates_updates_and_deletes_profiles() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
-        // Создание профиля через модальное окно.
+        // Создание профиля: n добавляет шаблон и открывает inline-правку имени.
         app.on_key(key(KeyCode::Char('n')));
-        let Some(ProfileModal::Editor(editor)) = app.profile_modal.as_mut() else {
-            panic!("редактор не открылся");
+        assert!(app.profile_panel_focused);
+        assert!(app.profile_editing);
+        assert_eq!(
+            app.profile_inline.as_ref().map(|editor| editor.focused_field()),
+            Some(ProfileField::Name)
+        );
+        let Some(editor) = app.profile_inline.as_mut() else {
+            panic!("inline-редактор не открылся");
         };
-        assert_eq!(editor.mode, ProfileEditorMode::Create);
         editor.set_value(ProfileField::Name, "second");
         editor.set_value(ProfileField::Gpu, "1");
         editor.set_value(ProfileField::Port, "11435");
@@ -2170,7 +2440,7 @@ mod tests {
         editor.set_value(ProfileField::KvCacheType, "q8_0");
         editor.set_value(ProfileField::FlashAttention, "true");
         app.on_key(key(KeyCode::Enter));
-        assert!(app.profile_modal.is_none());
+        assert!(!app.profile_editing);
 
         let saved = ProfileStore::load(&app.config.profiles_file).unwrap();
         let created = saved.get("second").expect("профиль должен сохраниться");
@@ -2189,15 +2459,34 @@ mod tests {
         );
 
         // Редактирование выбранного профиля с переименованием и сменой порта.
-        app.on_key(key(KeyCode::Char('e')));
-        let Some(ProfileModal::Editor(editor)) = app.profile_modal.as_mut() else {
-            panic!("редактор не открылся");
-        };
-        assert_eq!(editor.mode, ProfileEditorMode::Edit);
-        editor.set_value(ProfileField::Name, "renamed");
-        editor.set_value(ProfileField::Port, "11436");
         app.on_key(key(KeyCode::Enter));
-        assert!(app.profile_modal.is_none());
+        assert!(app.profile_editing);
+        for _ in 0.."second".len() {
+            app.on_key(key(KeyCode::Backspace));
+        }
+        for ch in "renamed".chars() {
+            app.on_key(key(KeyCode::Char(ch)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert!(!app.profile_editing);
+
+        // Поле «Порт» идёт после «Имя», «GPU» и «OLLAMA_HOST».
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(
+            app.profile_inline.as_ref().map(|editor| editor.focused_field()),
+            Some(ProfileField::Port)
+        );
+        app.on_key(key(KeyCode::Enter));
+        for _ in 0.."11435".len() {
+            app.on_key(key(KeyCode::Backspace));
+        }
+        for ch in "11436".chars() {
+            app.on_key(key(KeyCode::Char(ch)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert!(!app.profile_editing);
 
         let saved = ProfileStore::load(&app.config.profiles_file).unwrap();
         assert!(saved.get("second").is_none());
@@ -2259,15 +2548,17 @@ mod tests {
         let mut app = temp_app_with_config(&temp, config, tx);
         app.active_tab = Tab::Profiles;
 
-        // Редактор профиля — текстовый ввод: `l` попадает в поле.
+        // Inline-правка профиля — текстовый ввод: `l` попадает в поле.
         app.on_key(key(KeyCode::Char('n')));
         app.on_key(key(KeyCode::Char('l')));
         assert_eq!(app.config.language, Language::En);
-        let Some(ProfileModal::Editor(editor)) = &app.profile_modal else {
-            panic!("редактор должен остаться открытым");
+        assert!(app.profile_editing);
+        let Some(editor) = &app.profile_inline else {
+            panic!("inline-редактор должен остаться активным");
         };
         assert!(editor.value(ProfileField::Name).ends_with('l'));
         app.on_key(key(KeyCode::Esc));
+        assert!(!app.profile_editing);
 
         // Скачивание модели — текстовый ввод.
         app.active_tab = Tab::Models;
@@ -2328,53 +2619,117 @@ mod tests {
     }
 
     #[test]
-    fn invalid_editor_input_keeps_modal_open() {
+    fn invalid_inline_input_keeps_editing() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
-        let Some(ProfileModal::Editor(editor)) = app.profile_modal.as_mut() else {
-            panic!("редактор не открылся");
+        let Some(editor) = app.profile_inline.as_mut() else {
+            panic!("inline-редактор не открылся");
         };
         editor.set_value(ProfileField::Name, "broken");
         editor.set_value(ProfileField::Port, "не-число");
         app.on_key(key(KeyCode::Enter));
 
-        let Some(ProfileModal::Editor(editor)) = &app.profile_modal else {
-            panic!("окно должно остаться открытым при ошибке");
+        assert!(app.profile_editing);
+        let Some(editor) = &app.profile_inline else {
+            panic!("inline-редактор должен остаться активным");
         };
         assert!(editor.error.is_some());
         assert!(!app.should_quit);
 
-        app.on_key(key(KeyCode::Esc));
-        assert!(app.profile_modal.is_none());
+        let Some(editor) = app.profile_inline.as_mut() else {
+            panic!("inline-редактор не открылся");
+        };
+        editor.set_value(ProfileField::Port, "11435");
+        app.on_key(key(KeyCode::Enter));
+        assert!(!app.profile_editing);
         assert!(!app.should_quit);
     }
 
     #[test]
-    fn duplicate_port_is_rejected_by_editor() {
+    fn duplicate_port_is_rejected_by_inline_editor() {
         let temp = TempDir::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = temp_app(&temp, tx);
         app.active_tab = Tab::Profiles;
 
         app.on_key(key(KeyCode::Char('n')));
-        let Some(ProfileModal::Editor(editor)) = app.profile_modal.as_mut() else {
-            panic!("редактор не открылся");
+        let Some(editor) = app.profile_inline.as_mut() else {
+            panic!("inline-редактор не открылся");
         };
         editor.set_value(ProfileField::Name, "duplicate");
         editor.set_value(ProfileField::Port, "11434");
         app.on_key(key(KeyCode::Enter));
 
-        let Some(ProfileModal::Editor(editor)) = &app.profile_modal else {
-            panic!("окно должно остаться открытым при конфликте порта");
+        assert!(app.profile_editing);
+        let Some(editor) = &app.profile_inline else {
+            panic!("inline-редактор должен остаться активным");
         };
         let error = editor.error.as_deref().unwrap_or_default();
         assert!(
             error.contains("used") || error.contains("занят"),
             "неожиданная ошибка: {error}"
+        );
+    }
+
+    #[test]
+    fn profile_panel_focus_navigation_and_mouse_clicks() {
+        let temp = TempDir::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = temp_app(&temp, tx);
+        app.active_tab = Tab::Profiles;
+
+        // → переводит фокус на правую панель, ↑/↓ выбирают поле.
+        app.on_key(key(KeyCode::Right));
+        assert!(app.profile_panel_focused);
+        assert_eq!(app.profile_field_index, 0);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.profile_field_index, 1);
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.profile_field_index, 0);
+        app.on_key(key(KeyCode::Left));
+        assert!(!app.profile_panel_focused);
+        assert!(app.profile_inline.is_none());
+
+        // Клик по правой карточке и конкретному полю переключает фокус.
+        app.layout.profile_details = Some(Rect::new(40, 3, 40, 20));
+        app.layout.profile_fields = vec![
+            (ProfileField::Name, Rect::new(42, 4, 36, 1)),
+            (ProfileField::Port, Rect::new(42, 7, 36, 1)),
+        ];
+        app.on_mouse(left_click(60, 12));
+        assert!(app.profile_panel_focused);
+        assert_eq!(app.profile_field_index, 0);
+
+        app.on_key(key(KeyCode::Left));
+        assert!(!app.profile_panel_focused);
+        app.on_mouse(left_click(50, 7));
+        assert!(app.profile_panel_focused);
+        assert_eq!(
+            app.selected_profile_field(),
+            Some(ProfileField::Port)
+        );
+
+        // Пробел на Flash attention переключает значение и включает правку.
+        app.profile_field_index = ProfileField::ALL
+            .iter()
+            .position(|field| *field == ProfileField::FlashAttention)
+            .unwrap_or(0);
+        app.on_key(key(KeyCode::Char(' ')));
+        assert!(app.profile_editing);
+        let Some(editor) = &app.profile_inline else {
+            panic!("inline-редактор не открылся");
+        };
+        assert_eq!(editor.value(ProfileField::FlashAttention), "true");
+        app.on_key(key(KeyCode::Enter));
+        assert!(!app.profile_editing);
+        let saved = ProfileStore::load(&app.config.profiles_file).unwrap();
+        assert_eq!(
+            saved.get("primary").and_then(|profile| profile.flash_attention),
+            Some(true)
         );
     }
 
