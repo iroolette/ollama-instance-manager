@@ -5,3 +5,6 @@
 .vscode/
 .opencode/
 opencode.json*
+INIT_PROMPT.md
+PLAN.md
+AGENTS.md
