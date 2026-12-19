@@ -4,7 +4,7 @@
 //! списка выполняются в `app.rs` и профильных модулях.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
@@ -13,10 +13,10 @@ use crate::app::{App, ModelDeleteConfirm, ModelPullInput, ModelsDirInput, Models
 use crate::i18n::{Dict, Language};
 use crate::models::{is_models_dir_writable, ModelsDirSource, ModelsDirStatus};
 use crate::ollama::{ModelInfo, PullProgress};
+use crate::ui::theme::{self, ACCENT, ACCENT_BRIGHT, ERROR, MUTED, OK, TEXT, WARN};
 use crate::ui::widgets::{
     format_bytes, key_badge_span, modal_block, panel_block, selected_row_style,
-    styled_usage_line, table_header_style, usage_bar, usage_bar_spans, TableRowsArea, ACCENT,
-    ERROR, MUTED, OK, TEXT, WARN,
+    styled_usage_line, table_header_style, usage_bar, usage_bar_spans, TableRowsArea,
 };
 
 /// Ширина модального окна скачивания.
@@ -130,7 +130,7 @@ fn draw_disk(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
-    let block = panel_block(Dict::models_header(lang));
+    let block = theme::active_panel_block(Dict::models_header(lang));
 
     if app.models.is_empty() {
         let lines = vec![
@@ -239,7 +239,7 @@ fn draw_pull_modal(
     app: &App,
     lang: Language,
 ) {
-    let rect = centered_rect(area, PULL_WIDTH, 9.min(area.height));
+    let rect = centered_rect(area, PULL_WIDTH, 10.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = modal_block(Dict::pull_model_title(lang), ACCENT);
@@ -249,13 +249,13 @@ fn draw_pull_modal(
         Style::default().fg(MUTED)
     } else {
         Style::default()
-            .fg(WARN)
+            .fg(ACCENT_BRIGHT)
             .add_modifier(Modifier::BOLD)
     };
     let mut lines = vec![
         Line::from(Dict::pull_model_prompt(lang)),
         Line::from(Span::styled(
-            format!(" ▶ {}{cursor}", input.input),
+            format!("▸ {}{cursor}", input.input),
             input_style,
         )),
         Line::from(""),
@@ -305,16 +305,16 @@ fn draw_delete_modal(
     confirm: &ModelDeleteConfirm,
     lang: Language,
 ) {
-    let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
+    let rect = centered_rect(area, DELETE_WIDTH, 10.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = modal_block(Dict::delete_model_title(lang), ERROR);
 
     let buttons = Line::from(vec![
         Span::raw("  "),
-        button_span(Dict::button_no(lang), !confirm.focus_yes),
+        theme::choice_badge(Dict::button_no(lang), !confirm.focus_yes, ACCENT),
         Span::raw("   "),
-        button_span(Dict::button_yes(lang), confirm.focus_yes),
+        theme::choice_badge(Dict::button_yes(lang), confirm.focus_yes, ERROR),
     ]);
 
     let lines = vec![
@@ -345,20 +345,20 @@ fn draw_models_dir_modal(
     input: &ModelsDirInput,
     lang: Language,
 ) {
-    let rect = centered_rect(area, 78, 9.min(area.height));
+    let rect = centered_rect(area, 78, 10.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = modal_block(Dict::models_dir_title(lang), ACCENT);
 
     let cursor = "▏";
     let input_style = Style::default()
-        .fg(WARN)
+        .fg(ACCENT_BRIGHT)
         .add_modifier(Modifier::BOLD);
 
     let mut lines = vec![
         Line::from(Dict::models_dir_prompt(lang)),
         Line::from(Span::styled(
-            format!(" ▶ {}{cursor}", input.input),
+            format!("▸ {}{cursor}", input.input),
             input_style,
         )),
         Line::from(""),
@@ -397,18 +397,6 @@ fn draw_models_dir_modal(
             .block(block),
         rect,
     );
-}
-
-fn button_span(label: &'static str, focused: bool) -> Span<'static> {
-    let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(WARN)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(MUTED)
-    };
-    Span::styled(label, style)
 }
 
 fn progress_line(progress: &PullProgress, bar_width: usize, lang: Language) -> Line<'static> {

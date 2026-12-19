@@ -4,7 +4,7 @@
 //! выполняются в `app.rs`.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
@@ -14,9 +14,9 @@ use crate::app::{
 };
 use crate::i18n::{Dict, Language};
 use crate::profiles::InstanceProfile;
+use crate::ui::theme::{self, ACCENT_BRIGHT, ERROR, MUTED, TEXT, WARN};
 use crate::ui::widgets::{
-    modal_block, panel_block, selected_row_style, table_header_style, TableRowsArea, ERROR, MUTED,
-    TEXT, WARN,
+    modal_block, panel_block, selected_row_style, table_header_style, TableRowsArea,
 };
 
 /// Ширина модального окна редактора.
@@ -46,7 +46,7 @@ pub fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsArea> {
     let lang = app.config.language;
-    let block = panel_block(Dict::profiles_header(lang));
+    let block = theme::active_panel_block(Dict::profiles_header(lang));
 
     let names = app.profile_names();
     if names.is_empty() {
@@ -199,7 +199,7 @@ fn draw_editor_modal(
     editor: &ProfileEditor,
     lang: Language,
 ) {
-    let height = (ProfileField::ALL.len() as u16 + 4).min(area.height);
+    let height = (ProfileField::ALL.len() as u16 + 6).min(area.height);
     let rect = centered_rect(area, EDITOR_WIDTH, height);
     frame.render_widget(Clear, rect);
 
@@ -207,7 +207,7 @@ fn draw_editor_modal(
         ProfileEditorMode::Create => Dict::new_profile(lang),
         ProfileEditorMode::Edit => Dict::edit_profile(lang),
     };
-    let block = modal_block(title, crate::ui::widgets::ACCENT);
+    let block = modal_block(title, theme::ACCENT);
 
     let mut lines = Vec::with_capacity(ProfileField::ALL.len() + 2);
     for field in ProfileField::ALL {
@@ -226,7 +226,7 @@ fn draw_editor_modal(
         };
         let style = if focused {
             Style::default()
-                .fg(WARN)
+                .fg(ACCENT_BRIGHT)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -234,7 +234,7 @@ fn draw_editor_modal(
         lines.push(Line::from(Span::styled(
             format!(
                 "{} {}: {}",
-                if focused { "▶" } else { " " },
+                if focused { "▸" } else { " " },
                 field.label(lang),
                 shown
             ),
@@ -268,16 +268,16 @@ fn draw_delete_modal(
     confirm: &ProfileDeleteConfirm,
     lang: Language,
 ) {
-    let rect = centered_rect(area, DELETE_WIDTH, 8.min(area.height));
+    let rect = centered_rect(area, DELETE_WIDTH, 10.min(area.height));
     frame.render_widget(Clear, rect);
 
     let block = modal_block(Dict::delete_profile_title(lang), ERROR);
 
     let buttons = Line::from(vec![
         Span::raw("  "),
-        button_span(Dict::button_no(lang), !confirm.focus_yes),
+        theme::choice_badge(Dict::button_no(lang), !confirm.focus_yes, theme::ACCENT),
         Span::raw("   "),
-        button_span(Dict::button_yes(lang), confirm.focus_yes),
+        theme::choice_badge(Dict::button_yes(lang), confirm.focus_yes, ERROR),
     ]);
 
     let lines = vec![
@@ -300,18 +300,6 @@ fn draw_delete_modal(
             .block(block),
         rect,
     );
-}
-
-fn button_span(label: &'static str, focused: bool) -> Span<'static> {
-    let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(WARN)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(MUTED)
-    };
-    Span::styled(label, style)
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {

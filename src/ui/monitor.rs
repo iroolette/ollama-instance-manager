@@ -5,7 +5,7 @@
 //! логов выбранного инстанса снизу. Возвращает кликабельные области кнопок.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
@@ -15,10 +15,10 @@ use crate::gpu::GpuInfo;
 use crate::i18n::{Dict, Language};
 use crate::monitor::RamInfo;
 use crate::supervisor::{InstanceSnapshot, ServerStatus};
+use crate::ui::theme::{self, ERROR, MUTED, OK, TEXT, WARN};
 use crate::ui::widgets::{
-    format_mib, format_percent, format_temperature, key_label_line, panel_block,
-    selected_row_style, split_key_label, styled_usage_line, table_header_style, usage_bar,
-    TableRowsArea, ERROR, MUTED, OK, TEXT, WARN,
+    format_mib, format_percent, format_temperature, panel_block, selected_row_style,
+    split_key_label, styled_usage_line, table_header_style, usage_bar, TableRowsArea,
 };
 use crate::ui::CommandButton;
 
@@ -219,7 +219,7 @@ fn draw_instances(frame: &mut Frame, area: Rect, app: &App) -> Option<TableRowsA
     ];
     // Заголовок состоит из одной строки (Row::height по умолчанию равен 1).
     let header_height = 1;
-    let block = panel_block(Dict::instances_panel(lang));
+    let block = theme::active_panel_block(Dict::instances_panel(lang));
     let inner = block.inner(area);
     let table = Table::new(rows, widths)
         .header(header)
@@ -269,14 +269,7 @@ fn draw_actions(frame: &mut Frame, area: Rect, lang: Language) -> Vec<(CommandBu
     for (index, (command, label, color)) in buttons.into_iter().enumerate() {
         let rect = chunks[index];
         let (key, caption) = split_key_label(label);
-        let line = key_label_line(
-            key,
-            caption,
-            color,
-            Style::default()
-                .fg(color)
-                .add_modifier(Modifier::BOLD),
-        );
+        let line = theme::action_badge_line(key, caption, color);
         let paragraph = Paragraph::new(line).alignment(Alignment::Center);
         frame.render_widget(paragraph, rect);
         rects.push((command, rect));
@@ -398,12 +391,13 @@ mod tests {
                     CommandButton::MonitorRestart => Dict::action_restart(lang),
                     _ => unreachable!("только кнопки действий"),
                 };
+                let (_, caption) = split_key_label(label);
                 assert!(
-                    rendered.contains(label.trim()),
+                    rendered.contains(caption),
                     "кнопка «{}» обрезана для {lang:?}: {rendered:?}",
-                    label.trim()
+                    caption
                 );
-                let cells = label.chars().count() as u16;
+                let cells = label.chars().count() as u16 + 2;
                 assert!(
                     rect.width >= cells,
                     "ширина {} меньше подписи «{}» ({} ячеек)",

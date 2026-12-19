@@ -11,60 +11,13 @@ use ratatui::Frame;
 
 use crate::app::Tab;
 use crate::i18n::{Dict, Language};
+use crate::ui::theme::{
+    self, ACCENT, ACCENT_BRIGHT, ACCENT_SECONDARY, BORDER, ERROR, MUTED, OK, SELECTION_BG, TEXT,
+    WARN,
+};
 
-/// Основной цвет текста.
-pub const TEXT: Color = Color::White;
-/// Акцентный цвет заголовков и выбранных элементов (htop/btop-палитра).
-pub const ACCENT: Color = Color::Cyan;
-/// Дополнительный акцент для неактивных элементов и рамок.
-pub const ACCENT_SOFT: Color = Color::LightBlue;
-/// Цвет предупреждений и подсказок.
-pub const WARN: Color = Color::Yellow;
-/// Цвет ошибок и занятых состояний.
-pub const ERROR: Color = Color::Red;
-/// Цвет успешных состояний и свободных ресурсов.
-pub const OK: Color = Color::Green;
-/// Контрастный цвет неактивных подписей и рамок.
-pub const MUTED: Color = Color::Gray;
-
-/// Базовый стиль основного текста.
-pub fn text_style() -> Style {
-    Style::default().fg(TEXT)
-}
-
-/// Единая рамка панели с заголовком в стиле htop/btop.
-pub fn panel_block(title: impl Into<String>) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {} ", title.into().trim()))
-        .border_style(Style::default().fg(MUTED))
-        .title_style(
-            Style::default()
-                .fg(ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .padding(Padding::horizontal(1))
-}
-
-/// Рамка модального окна: двойная акцентная граница, жирный заголовок и отступы.
-pub fn modal_block(title: impl Into<String>, accent: Color) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Double)
-        .title(format!(" {} ", title.into().trim()))
-        .title_alignment(Alignment::Center)
-        .border_style(
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title_style(
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::BOLD),
-        )
-        .padding(Padding::horizontal(1))
-}
+/// Совместимый ре-экспорт темы для соседних модулей и тестов.
+pub use crate::ui::theme::{modal_block, panel_block, text_style};
 
 /// Легко затемнить фон под модальным окном, чтобы оно не сливалось с таблицей.
 pub fn dim_background(frame: &mut Frame, area: Rect) {
@@ -75,9 +28,9 @@ pub fn dim_background(frame: &mut Frame, area: Rect) {
 
 /// Цвет шкалы/процента в зависимости от заполнения.
 pub fn usage_color(percent: u16) -> Color {
-    if percent >= 90 {
+    if percent > 85 {
         ERROR
-    } else if percent >= 75 {
+    } else if percent >= 60 {
         WARN
     } else {
         OK
@@ -147,8 +100,8 @@ pub fn styled_usage_line(text: impl Into<String>, bar_width: usize, percent: u16
 /// Стиль выбранной строки таблицы или списка.
 pub fn selected_row_style() -> Style {
     Style::default()
-        .fg(Color::Black)
-        .bg(ACCENT)
+        .fg(TEXT)
+        .bg(SELECTION_BG)
         .add_modifier(Modifier::BOLD)
 }
 
@@ -258,15 +211,12 @@ fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
         && row < rect.y.saturating_add(rect.height)
 }
 
-/// Ширина блока индикатора языка в верхней панели (рамка + `L [EN | RU]`).
-const LANGUAGE_INDICATOR_WIDTH: u16 = 15;
-
 /// Ширина строки в терминальных ячейках (латиница и кириллица — по 1).
 fn text_cells(text: &str) -> u16 {
     text.chars().count().min(u16::MAX as usize) as u16
 }
 
-/// Инвертированный бейдж клавиши в стиле htop.
+/// Инвертированный бейдж статуса (используется для меток вкладки «Модели»).
 pub fn key_badge_span(key: &str, color: Color) -> Span<'static> {
     Span::styled(
         format!(" {key} "),
@@ -275,15 +225,6 @@ pub fn key_badge_span(key: &str, color: Color) -> Span<'static> {
             .bg(color)
             .add_modifier(Modifier::BOLD),
     )
-}
-
-/// Строка кнопки в стиле htop: инвертированный бейдж клавиши + подпись.
-pub fn key_label_line(key: &str, caption: &str, badge_color: Color, caption_style: Style) -> Line<'static> {
-    let mut spans = vec![key_badge_span(key, badge_color)];
-    if !caption.is_empty() {
-        spans.push(Span::styled(format!("{caption} "), caption_style));
-    }
-    Line::from(spans)
 }
 
 /// Разделить локализованную подпись кнопки вида `" s Start "` на клавишу и текст.
@@ -295,55 +236,109 @@ pub fn split_key_label(label: &str) -> (&str, &str) {
     }
 }
 
+/// Название и версия приложения в левой части шапки.
+fn header_brand() -> String {
+    format!("◈ OIM v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Текстовая метка вкладки без маркера: `"1 Система"`.
+fn tab_label(tab: Tab, lang: Language) -> String {
+    format!("{} {}", tab.number(), tab.title(lang))
+}
+
 /// Отрисовать верхнюю панель вкладок и вернуть области вкладок вместе с областью языка.
+///
+/// Шапка — скруглённая карточка высотой 3 строки: бренд слева, вкладки по
+/// центру, переключатель языка справа. Возвращаемые `Rect` точно совпадают
+/// с областями отрисовки, чтобы клики мышью обрабатывались без смещений.
 pub fn draw_tabs_with_language(
     frame: &mut Frame,
     area: Rect,
     active: Tab,
     lang: Language,
 ) -> (Vec<(Tab, Rect)>, Rect) {
-    let labels: Vec<String> = Tab::ALL
-        .iter()
-        .map(|tab| format!(" {}:{} ", tab.number(), tab.title(lang)))
-        .collect();
-    let mut constraints: Vec<Constraint> = labels
-        .iter()
-        .map(|label| Constraint::Fill(text_cells(label).max(1)))
-        .collect();
-    constraints.push(Constraint::Length(LANGUAGE_INDICATOR_WIDTH));
-    let chunks = Layout::horizontal(constraints).spacing(1).split(area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(BORDER))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-    let buttons = Tab::ALL
+    let brand = header_brand();
+    let brand_width = text_cells(&brand).min(inner.width);
+    let language_label = "[ EN | RU ]";
+    let language_width =
+        text_cells(language_label).min(inner.width.saturating_sub(brand_width));
+    let chunks = Layout::horizontal([
+        Constraint::Length(brand_width),
+        Constraint::Min(0),
+        Constraint::Length(language_width),
+    ])
+    .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            brand,
+            Style::default()
+                .fg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        chunks[0],
+    );
+
+    let center = chunks[1];
+    let entries: Vec<(Tab, String, String, u16)> = Tab::ALL
         .iter()
-        .enumerate()
-        .map(|(idx, tab)| {
-            let rect = chunks[idx];
-            let label = labels[idx].clone();
-            let style = if *tab == active {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(ACCENT)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(TEXT).bg(Color::Blue)
-            };
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_style(if *tab == active {
-                    Style::default().fg(ACCENT)
-                } else {
-                    Style::default().fg(ACCENT_SOFT)
-                });
-            let paragraph = Paragraph::new(Line::from(label))
-                .style(style)
-                .alignment(Alignment::Center)
-                .block(block);
-            frame.render_widget(paragraph, rect);
-            (*tab, rect)
+        .map(|tab| {
+            let text = tab_label(*tab, lang);
+            let marker = if *tab == active { "▸ " } else { "  " };
+            let width = text_cells(marker) + text_cells(&text);
+            (*tab, marker.to_string(), text, width)
         })
         .collect();
+    let spacing = 2u16;
+    let total = entries
+        .iter()
+        .map(|(_, _, _, width)| *width)
+        .sum::<u16>()
+        .saturating_add(spacing.saturating_mul(entries.len().saturating_sub(1) as u16));
+    let mut x = center
+        .x
+        .saturating_add(center.width.saturating_sub(total) / 2);
+    let mut buttons = Vec::with_capacity(entries.len());
 
-    let language_rect = chunks[4];
+    for (tab, marker, text, width) in entries {
+        let rect = Rect {
+            x,
+            y: center.y,
+            width: width.min(center.x.saturating_add(center.width).saturating_sub(x)),
+            height: center.height,
+        };
+        let (marker_style, text_style) = if tab == active {
+            (
+                Style::default()
+                    .fg(ACCENT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (Style::default().fg(MUTED), Style::default().fg(MUTED))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(marker, marker_style),
+                Span::styled(text, text_style),
+            ])),
+            rect,
+        );
+        buttons.push((tab, rect));
+        x = x.saturating_add(width).saturating_add(spacing);
+    }
+
+    let language_rect = chunks[2];
     draw_language_indicator(frame, language_rect, lang);
     (buttons, language_rect)
 }
@@ -353,11 +348,10 @@ pub fn draw_tabs(frame: &mut Frame, area: Rect, active: Tab, lang: Language) -> 
     draw_tabs_with_language(frame, area, active, lang).0
 }
 
-/// Отрисовать индикатор `[EN | RU]` с подсветкой активного языка и бейджем `L`.
+/// Отрисовать переключатель `[ EN | RU ]` с подсветкой активного языка.
 fn draw_language_indicator(frame: &mut Frame, area: Rect, lang: Language) {
     let active_style = Style::default()
-        .fg(Color::Black)
-        .bg(ACCENT)
+        .fg(ACCENT_BRIGHT)
         .add_modifier(Modifier::BOLD);
     let inactive_style = Style::default().fg(MUTED);
     let en_style = if lang == Language::En {
@@ -371,72 +365,51 @@ fn draw_language_indicator(frame: &mut Frame, area: Rect, lang: Language) {
         inactive_style
     };
     let label = Line::from(vec![
-        key_badge_span("L", ACCENT_SOFT),
-        Span::styled(" [", text_style()),
+        Span::styled("[ ", Style::default().fg(ACCENT_SECONDARY)),
         Span::styled("EN", en_style),
-        Span::styled(" | ", text_style()),
+        Span::styled(" | ", Style::default().fg(MUTED)),
         Span::styled("RU", ru_style),
-        Span::styled("]", text_style()),
+        Span::styled(" ]", Style::default().fg(ACCENT_SECONDARY)),
     ]);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_SOFT));
-    let paragraph = Paragraph::new(label)
-        .alignment(Alignment::Center)
-        .block(block);
-    frame.render_widget(paragraph, area);
+    frame.render_widget(
+        Paragraph::new(label).alignment(Alignment::Right),
+        area,
+    );
 }
 
-/// Отрисовать нижнюю панель кликабельных команд в стиле htop.
-pub fn draw_command_bar(frame: &mut Frame, area: Rect, active: Tab, lang: Language) -> Vec<(CommandButton, Rect)> {
-    let labels: Vec<String> = Tab::ALL
+/// Отрисовать нижнюю панель кликабельных команд как набор бейджей.
+pub fn draw_command_bar(
+    frame: &mut Frame,
+    area: Rect,
+    active: Tab,
+    lang: Language,
+) -> Vec<(CommandButton, Rect)> {
+    let mut entries: Vec<(CommandButton, String)> = Tab::ALL
         .iter()
-        .map(|tab| format!("F{}/{} {}", tab.number(), tab.number(), tab.title(lang)))
+        .map(|tab| (CommandButton::Tab(*tab), tab_label(*tab, lang)))
         .collect();
-    let mut constraints: Vec<Constraint> = labels
+    entries.push((CommandButton::Quit, Dict::quit(lang).to_string()));
+
+    let constraints: Vec<Constraint> = entries
         .iter()
-        .map(|label| Constraint::Fill(text_cells(&format!(" {label} ")).max(1)))
+        .map(|(_, label)| Constraint::Fill(text_cells(label).saturating_add(2).max(1)))
         .collect();
-    constraints.push(Constraint::Fill(text_cells(Dict::quit(lang)).max(1)));
-    let chunks = Layout::horizontal(constraints).split(area);
+    let chunks = Layout::horizontal(constraints).spacing(2).split(area);
 
-    let mut buttons = Vec::with_capacity(5);
-
-    for (idx, tab) in Tab::ALL.iter().enumerate() {
-        let rect = chunks[idx];
-        let label = labels[idx].clone();
+    let mut buttons = Vec::with_capacity(entries.len());
+    for (index, (command, label)) in entries.into_iter().enumerate() {
+        let rect = chunks[index];
         let (key, caption) = split_key_label(&label);
-        let (badge_color, caption_style) = if *tab == active {
-            (
-                WARN,
-                Style::default()
-                    .fg(WARN)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            (ACCENT_SOFT, Style::default().fg(TEXT))
+        let key_color = match command {
+            CommandButton::Tab(tab) if tab == active => ACCENT_BRIGHT,
+            CommandButton::Tab(_) => ACCENT,
+            CommandButton::Quit => ERROR,
+            _ => ACCENT,
         };
-        let line = key_label_line(key, caption, badge_color, caption_style);
-        let paragraph = Paragraph::new(line).alignment(Alignment::Center);
-        frame.render_widget(paragraph, rect);
-        buttons.push((CommandButton::Tab(*tab), rect));
+        let line = theme::action_badge_line(key, caption, key_color);
+        frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), rect);
+        buttons.push((command, rect));
     }
-
-    let quit_rect = chunks[4];
-    let quit_label = Dict::quit(lang);
-    let (quit_key, quit_caption) = split_key_label(quit_label);
-    let quit_line = key_label_line(
-        quit_key,
-        quit_caption,
-        ERROR,
-        Style::default()
-            .fg(TEXT)
-            .add_modifier(Modifier::BOLD),
-    );
-    let quit = Paragraph::new(quit_line).alignment(Alignment::Center);
-    frame.render_widget(quit, quit_rect);
-    buttons.push((CommandButton::Quit, quit_rect));
-
     buttons
 }
 
@@ -527,16 +500,18 @@ mod tests {
         for lang in [Language::En, Language::Ru] {
             let rendered = render_command_bar(lang, 80);
             for tab in Tab::ALL {
-                let expected = format!("F{}/{} {}", tab.number(), tab.number(), tab.title(lang));
+                let expected = format!("[{}] {}", tab.number(), tab.title(lang));
                 assert!(
                     rendered.contains(&expected),
                     "подпись «{expected}» обрезана для {lang:?}: {rendered:?}"
                 );
             }
-            let quit = Dict::quit(lang).trim();
+            let quit = Dict::quit(lang);
+            let (key, caption) = split_key_label(quit);
+            let expected = format!("[{key}] {caption}");
             assert!(
-                rendered.contains(quit),
-                "подпись «{quit}» обрезана для {lang:?}: {rendered:?}"
+                rendered.contains(&expected),
+                "подпись «{expected}» обрезана для {lang:?}: {rendered:?}"
             );
         }
     }
@@ -545,15 +520,19 @@ mod tests {
     fn tabs_and_language_indicator_fit_both_languages() {
         for lang in [Language::En, Language::Ru] {
             let rendered = render_tabs(lang, 80);
+            assert!(
+                rendered.contains("◈ OIM v"),
+                "название и версия не помещаются: {rendered:?}"
+            );
             for tab in Tab::ALL {
-                let expected = format!("{}:{}", tab.number(), tab.title(lang));
+                let expected = format!("{} {}", tab.number(), tab.title(lang));
                 assert!(
                     rendered.contains(&expected),
                     "вкладка «{expected}» обрезана для {lang:?}: {rendered:?}"
                 );
             }
             assert!(
-                rendered.contains("[EN | RU]"),
+                rendered.contains("[ EN | RU ]"),
                 "индикатор языка не помещается: {rendered:?}"
             );
         }

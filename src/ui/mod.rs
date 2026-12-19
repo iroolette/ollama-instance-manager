@@ -7,6 +7,7 @@ pub mod models;
 pub mod monitor;
 pub mod profiles;
 pub mod setup;
+pub mod theme;
 pub mod widgets;
 
 pub use widgets::{CommandButton, UiLayout};
@@ -20,9 +21,11 @@ use ratatui::Frame;
 use crate::app::{App, Tab};
 use crate::i18n::Dict;
 use crate::monitor::PortState;
+use crate::ui::theme::{
+    active_panel_block, ACCENT, ERROR, MUTED, OK, TEXT, WARN,
+};
 use crate::ui::widgets::{
-    format_bytes, format_mib, format_percent, format_temperature, panel_block, styled_usage_line,
-    usage_bar, ACCENT, ERROR, MUTED, OK, TEXT, WARN,
+    format_bytes, format_mib, format_percent, format_temperature, styled_usage_line, usage_bar,
 };
 
 /// Отрисовать весь интерфейс и вернуть координаты кликабельных областей.
@@ -262,7 +265,7 @@ fn draw_system(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         )));
     }
 
-    let block = panel_block(Dict::tab_system(lang));
+    let block = active_panel_block(Dict::tab_system(lang));
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().fg(TEXT))
